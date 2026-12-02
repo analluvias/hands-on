@@ -287,18 +287,23 @@ mem_run: mem_compile
 	./simv_mem
 
 # >>> ISSUE 1 (Semana 7) — Mux isolado — alvos ----------------------------
+# MEM_MUX_FILES  = RTL do mux (lint isolado)
+# MEM_MUX_SIM_FILES = mux + memória (para o TB de integração que pluga
+#                     o mock atrás do mux)
+MEM_MUX_SIM_FILES = $(MEM_MUX_FILES) $(MEM_DIR)/minisoc_memory.sv
+
 mem_mux_lint:
 	@echo "=== Lint Memory Mux (isolado) ==="
 	vlogan $(VLOGAN_FLAGS) $(MEM_MUX_FILES)
 
 mem_mux_syntax:
-	vlogan $(VLOGAN_FLAGS) $(MEM_MUX_FILES) $(MEM_MUX_TB)
+	vlogan $(VLOGAN_FLAGS) $(MEM_MUX_SIM_FILES) $(MEM_MUX_TB)
 
 mem_mux_compile: mem_mux_syntax
 	vlogan -full64 -sverilog -kdb -timescale=$(TIMESCALE) \
-		$(MEM_MUX_FILES) $(MEM_MUX_TB)
+		$(MEM_MUX_SIM_FILES) $(MEM_MUX_TB)
 	vcs $(VCS_FLAGS) -top $(MEM_MUX_TOP) -o simv_mem_mux \
-		$(MEM_MUX_FILES) $(MEM_MUX_TB)
+		$(MEM_MUX_SIM_FILES) $(MEM_MUX_TB)
 
 mem_mux_run: mem_mux_compile
 	./simv_mem_mux
