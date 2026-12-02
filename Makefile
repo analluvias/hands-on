@@ -147,11 +147,18 @@ TOP_FILES = $(AES_TOP_FILES) \
             $(SPI_DIR)/minisoc_spi_tx.sv \
             $(SPI_DIR)/minisoc_spi.sv \
             $(PLL_DIR)/minisoc_pll_mock.sv \
-            $(TOP_RTL_DIR)/minisoc_top.sv
+            $(TOP_RTL_DIR)/minisoc_top.sv \
+			$(TOP_RTL_DIR)/minisoc_sys_reset.sv
 
 TOP_TB  = $(TB_DIR)/minisoc_top_tb.sv
 TOP_TOP = minisoc_top_tb
 # <<< ISSUE 2 -------------------------------------------------------------
+
+# >>> ISSUE 3 (Semana 7) — Reset sequencer §4.2 — variáveis --------------
+SYS_RST_FILES = $(TOP_RTL_DIR)/minisoc_sys_reset.sv
+SYS_RST_TB    = $(TB_DIR)/minisoc_sys_reset_tb.sv
+SYS_RST_TOP   = minisoc_sys_reset_tb
+# <<< ISSUE 3 -------------------------------------------------------------
 
 # ==========================================
 # Flags
@@ -386,6 +393,22 @@ top_run: top_compile
 	./simv_top
 # <<< ISSUE 2 -------------------------------------------------------------
 
+
+# >>> ISSUE 3 (Semana 7) — Reset sequencer §4.2 — alvos -------------------
+sys_reset_lint:
+	@echo "=== Lint Sys Reset Sequencer ==="
+	vlogan $(VLOGAN_FLAGS) $(SYS_RST_FILES)
+
+sys_reset_compile:
+	vlogan -full64 -sverilog -kdb -timescale=$(TIMESCALE) \
+		$(SYS_RST_FILES) $(SYS_RST_TB)
+	vcs $(VCS_FLAGS) -top $(SYS_RST_TOP) -o simv_sys_reset \
+		$(SYS_RST_FILES) $(SYS_RST_TB)
+
+sys_reset_run: sys_reset_compile
+	./simv_sys_reset
+# <<< ISSUE 3 -------------------------------------------------------------
+
 # ==========================================
 # Clean
 # ==========================================
@@ -407,4 +430,5 @@ clean: clean_sim
         aes_mem_lint aes_mem_compile aes_mem_run \
         vectors vectors_clean \
         wave pll_wave clean clean_sim \
-		top_lint top_syntax top_compile top_run 
+		top_lint top_syntax top_compile top_run \
+		sys_reset_lint sys_reset_compile sys_reset_run \

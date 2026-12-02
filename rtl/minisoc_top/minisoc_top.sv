@@ -1,79 +1,29 @@
 // =============================================================================
-// minisoc_top.sv
-//
-// Top-level do MiniSoC AES (Issue 2, Semana 7).
-//
-// Instancia e interliga os 4 blocos do SoC:
-//   1) minisoc_pll_mock  — PLL (gera sys_clk gated por pll_locked)
-//   2) minisoc_spi       — front-end SPI + register bank (config/status)
-//   3) minisoc_aes_top   — motor AES (roda em sys_clk)
-//   4) minisoc_mem_mux   — mux de ownership (Issue 1, Semana 7)
-//      + minisoc_memory  — memória single-port (mock hoje / SRAM real amanhã)
-//
-// Interligações principais:
-//   - SPI (clk always-on) escreve cfg_* e pulsa cmd_start para o AES
-//   - SPI escreve pll_enable / pll_div_sel; lê pll_locked
-//   - SPI escreve mem_sel_aes → sel do mem_mux
-//   - AES (sys_clk) lê cfg_*, devolve status_*, acessa memória via m1 do mux
-//   - MEMORY DATA (mem_clk) acessa memória via m0 do mux
-//
-// Portas de topo: SOMENTE as de §3 do Block Guide.
-//   CLK        : clk
-//   RESET      : rst_n
-//   SPI IF     : spi_sclk, spi_cs_n, spi_mosi, spi_miso
-//   MEMORY DATA: mem_clk, mem_i_data, mem_i_wr_en, mem_i_addr, mem_o_data
-//
-// Nenhuma porta de debug é exposta.
-//
-// Nota de reset:
-//   Esta issue roteia rst_n diretamente para os blocos. A SEQUÊNCIA de
-//   reset fina (domínio do sistema mantido em reset até o PLL liberar +
-//   N ciclos da §4.2) é a Issue 3 e será adicionada em cima deste top.
-//   Em reset: PLL fica locked=0 → sys_clk=0; AES (async reset) fica em
-//   IDLE; SPI (async reset) zera cfg_*, cmd_start, pll_enable, mem_sel_aes;
-//   mem_mux fica sel=0 → mem_clk; mem_o_data pode ser X (memória sem reset,
-//   §7.3 — esperado e conforme o Block Guide).
+// minisoc_top.sv — versão Issue 3 (Semana 7)
 // =============================================================================
 
 `default_nettype none
 
 module minisoc_top (
-    // ----- CLK -----------------------------------------------------------
-    input  logic         clk,            // referência always-on (100 MHz nominal)
-
-    // ----- RESET ---------------------------------------------------------
-    input  logic         rst_n,          // async, ativo baixo
-
-    // ----- SPI IF (§3) ---------------------------------------------------
+    input  logic         clk,
+    input  logic         rst_n,
     input  logic         spi_sclk,
     input  logic         spi_cs_n,
     input  logic         spi_mosi,
     output logic         spi_miso,
-
-    // ----- MEMORY DATA (§3) ----------------------------------------------
-    input  logic         mem_clk,        // até 200 MHz
+    input  logic         mem_clk,
     input  logic [31:0]  mem_i_data,
     input  logic         mem_i_wr_en,
     input  logic [9:0]   mem_i_addr,
     output logic [31:0]  mem_o_data
 );
 
-    // -------------------------------------------------------------------------
-    // PLL
-    // -------------------------------------------------------------------------
     logic         pll_locked;
     logic         sys_clk;
     logic         pll_enable;
     logic [1:0]   pll_div_sel;
-
-    // -------------------------------------------------------------------------
-    // Ownership
-    // -------------------------------------------------------------------------
     logic         mem_sel_aes;
 
-    // -------------------------------------------------------------------------
-    // SPI → AES (config + START)
-    // -------------------------------------------------------------------------
     logic [127:0] cfg_key;
     logic [127:0] cfg_iv;
     logic [63:0]  cfg_counter;
@@ -82,38 +32,30 @@ module minisoc_top (
     logic         cfg_decrypt;
     logic         cmd_start;
 
-    // -------------------------------------------------------------------------
-    // AES → SPI (status)
-    // -------------------------------------------------------------------------
     logic         status_busy;
     logic         status_done;
     logic         status_error;
     logic [8:0]   status_blocks_done;
 
-    // -------------------------------------------------------------------------
-    // AES ↔ mem_mux (m1)
-    // -------------------------------------------------------------------------
     logic [9:0]   aes_mem_addr;
     logic [31:0]  aes_mem_wdata;
     logic         aes_mem_wr_en;
     logic [31:0]  aes_mem_rdata;
 
-    // -------------------------------------------------------------------------
-    // mem_mux ↔ memória (lado "memória", genérico)
-    // -------------------------------------------------------------------------
     logic         memif_clk;
     logic [9:0]   memif_addr;
     logic [31:0]  memif_wdata;
     logic         memif_wr_en;
     logic [31:0]  memif_rdata;
 
-    // -------------------------------------------------------------------------
-    // Debug do SPI (não exposto no topo — §3)
-    // -------------------------------------------------------------------------
     logic [31:0]  version_dbg_unused;
 
+    // [ISSUE 3] Reset do domínio do sistema (AES). Sai de reset apenas
+    // quando pll_locked=1 + SYS_RST_CYCLES ciclos de sys_clk (§4.2).
+    logic         sys_rst_n;
+
     // =========================================================================
-    // 1) PLL
+    // PLL
     // =========================================================================
     minisoc_pll_mock u_pll (
         .clk         (clk),
@@ -125,7 +67,21 @@ module minisoc_top (
     );
 
     // =========================================================================
-    // 2) SPI (front-end + config/status register bank)
+    // [ISSUE 3] Reset sequencer do domínio do sistema (§4.2)
+    //
+    // SYS_RST_CYCLES = N da §4.2. Ajustar o parâmetro ao valor do Block Guide.
+    // =========================================================================
+    minisoc_sys_reset #(
+        .SYS_RST_CYCLES (32)
+    ) u_sys_reset (
+        .sys_clk    (sys_clk),
+        .pll_locked (pll_locked),
+        .rst_n      (rst_n),
+        .sys_rst_n  (sys_rst_n)
+    );
+
+    // =========================================================================
+    // SPI
     // =========================================================================
     minisoc_spi u_spi (
         .spi_sclk           (spi_sclk),
@@ -153,11 +109,11 @@ module minisoc_top (
     );
 
     // =========================================================================
-    // 3) AES engine (roda em sys_clk — PLL locked)
+    // AES — NOTA: rst_n agora é sys_rst_n (não o global)
     // =========================================================================
     minisoc_aes_top u_aes (
         .clk                (sys_clk),
-        .rst_n              (rst_n),
+        .rst_n              (sys_rst_n),   // [ISSUE 3] era rst_n
         .cfg_key            (cfg_key),
         .cfg_iv             (cfg_iv),
         .cfg_counter        (cfg_counter),
@@ -176,27 +132,23 @@ module minisoc_top (
     );
 
     // =========================================================================
-    // 4a) Memory MUX (ownership externo)
+    // Mux de ownership + memória (Issue 1)
     // =========================================================================
     minisoc_mem_mux #(
         .ADDR_W (10),
         .DATA_W (32)
     ) u_mem_mux (
-        // Mestre 0: MEMORY DATA (externo)
         .m0_clk    (mem_clk),
         .m0_addr   (mem_i_addr),
         .m0_wdata  (mem_i_data),
         .m0_wr_en  (mem_i_wr_en),
         .m0_rdata  (mem_o_data),
-        // Mestre 1: AES engine
         .m1_clk    (sys_clk),
         .m1_addr   (aes_mem_addr),
         .m1_wdata  (aes_mem_wdata),
         .m1_wr_en  (aes_mem_wr_en),
         .m1_rdata  (aes_mem_rdata),
-        // Ownership
         .sel       (mem_sel_aes),
-        // Lado memória
         .mem_clk   (memif_clk),
         .mem_addr  (memif_addr),
         .mem_wdata (memif_wdata),
@@ -204,9 +156,6 @@ module minisoc_top (
         .mem_rdata (memif_rdata)
     );
 
-    // =========================================================================
-    // 4b) Memória single-port (mock; plugável por SRAM real sem tocar no top)
-    // =========================================================================
     minisoc_memory #(
         .ADDR_W (10),
         .DATA_W (32),

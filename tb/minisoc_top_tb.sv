@@ -133,6 +133,26 @@ module minisoc_top_tb;
             errors++;
         end else $display("[T2] mem_sel_aes stays 0 (external owns memory)");
 
+
+        // --------------------------------------------------------------------
+        // T3 (Issue 3): reset sequencer do domínio do sistema
+        // --------------------------------------------------------------------
+        // Enquanto pll_locked=0, sys_rst_n deve permanecer em 0 (asserção
+        // assíncrona). Isso confirma que o AES está em reset mesmo após
+        // o reset global ser liberado.
+        if (u_dut.sys_rst_n !== 1'b0) begin
+            $error("[T3] sys_rst_n=%b, expected 0 while pll_locked=0",
+                   u_dut.sys_rst_n);
+            errors++;
+        end else $display("[T3] sys_rst_n held low while pll_locked=0");
+
+        // Conferir que o reset do AES é sys_rst_n (e não o global)
+        if (u_dut.u_aes.rst_n !== u_dut.sys_rst_n) begin
+            $error("[T3] AES rst_n not driven by sys_rst_n");
+            errors++;
+        end else $display("[T3] AES domain driven by sys_rst_n");
+
+        
         // --------------------------------------------------------------------
         // Sumário
         // --------------------------------------------------------------------
