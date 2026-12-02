@@ -136,6 +136,22 @@ AES_MEM_TB  = $(TB_DIR)/minisoc_aes_top_tb.sv
 AES_MEM_TOP = minisoc_aes_top_tb
 # <<< ISSUE 2+4 -----------------------------------------------------------
 
+# >>> ISSUE 2 (Semana 7) — Top-Level integrado — variáveis -----------------
+TOP_RTL_DIR = rtl/minisoc_top
+
+TOP_FILES = $(AES_TOP_FILES) \
+            $(MEM_DIR)/minisoc_memory.sv \
+            $(MEM_DIR)/minisoc_mem_mux.sv \
+            $(SPI_DIR)/minisoc_spi_rx.sv \
+            $(SPI_DIR)/minisoc_spi_core.sv \
+            $(SPI_DIR)/minisoc_spi_tx.sv \
+            $(SPI_DIR)/minisoc_spi.sv \
+            $(PLL_DIR)/minisoc_pll_mock.sv \
+            $(TOP_RTL_DIR)/minisoc_top.sv
+
+TOP_TB  = $(TB_DIR)/minisoc_top_tb.sv
+TOP_TOP = minisoc_top_tb
+# <<< ISSUE 2 -------------------------------------------------------------
 
 # ==========================================
 # Flags
@@ -286,29 +302,6 @@ mem_compile: mem_syntax
 mem_run: mem_compile
 	./simv_mem
 
-# >>> ISSUE 1 (Semana 7) — Mux isolado — alvos ----------------------------
-# MEM_MUX_FILES  = RTL do mux (lint isolado)
-# MEM_MUX_SIM_FILES = mux + memória (para o TB de integração que pluga
-#                     o mock atrás do mux)
-MEM_MUX_SIM_FILES = $(MEM_MUX_FILES) $(MEM_DIR)/minisoc_memory.sv
-
-mem_mux_lint:
-	@echo "=== Lint Memory Mux (isolado) ==="
-	vlogan $(VLOGAN_FLAGS) $(MEM_MUX_FILES)
-
-mem_mux_syntax:
-	vlogan $(VLOGAN_FLAGS) $(MEM_MUX_SIM_FILES) $(MEM_MUX_TB)
-
-mem_mux_compile: mem_mux_syntax
-	vlogan -full64 -sverilog -kdb -timescale=$(TIMESCALE) \
-		$(MEM_MUX_SIM_FILES) $(MEM_MUX_TB)
-	vcs $(VCS_FLAGS) -top $(MEM_MUX_TOP) -o simv_mem_mux \
-		$(MEM_MUX_SIM_FILES) $(MEM_MUX_TB)
-
-mem_mux_run: mem_mux_compile
-	./simv_mem_mux
-# <<< ISSUE 1 -------------------------------------------------------------
-
 # >>> ISSUE 2 — AES Top (Semana 6) — alvos --------------------------------
 aes_top_lint:
 	@echo "=== Lint AES Top ==="
@@ -351,6 +344,48 @@ aes_mem_run: aes_mem_compile
 	./simv_aes_mem | tee aes_mem_run.log
 # <<< ISSUE 2+4 -----------------------------------------------------------
 
+
+# >>> ISSUE 1 (Semana 7) — Mux isolado — alvos ----------------------------
+# MEM_MUX_FILES  = RTL do mux (lint isolado)
+# MEM_MUX_SIM_FILES = mux + memória (para o TB de integração que pluga
+#                     o mock atrás do mux)
+MEM_MUX_SIM_FILES = $(MEM_MUX_FILES) $(MEM_DIR)/minisoc_memory.sv
+
+mem_mux_lint:
+	@echo "=== Lint Memory Mux (isolado) ==="
+	vlogan $(VLOGAN_FLAGS) $(MEM_MUX_FILES)
+
+mem_mux_syntax:
+	vlogan $(VLOGAN_FLAGS) $(MEM_MUX_SIM_FILES) $(MEM_MUX_TB)
+
+mem_mux_compile: mem_mux_syntax
+	vlogan -full64 -sverilog -kdb -timescale=$(TIMESCALE) \
+		$(MEM_MUX_SIM_FILES) $(MEM_MUX_TB)
+	vcs $(VCS_FLAGS) -top $(MEM_MUX_TOP) -o simv_mem_mux \
+		$(MEM_MUX_SIM_FILES) $(MEM_MUX_TB)
+
+mem_mux_run: mem_mux_compile
+	./simv_mem_mux
+# <<< ISSUE 1 -------------------------------------------------------------
+
+# >>> ISSUE 2 (Semana 7) — Top-Level — alvos ------------------------------
+top_lint:
+	@echo "=== Lint Top-Level ==="
+	vlogan $(VLOGAN_FLAGS) $(TOP_FILES)
+
+top_syntax:
+	vlogan $(VLOGAN_FLAGS) $(TOP_FILES) $(TOP_TB)
+
+top_compile: top_syntax
+	vlogan -full64 -sverilog -kdb -timescale=$(TIMESCALE) \
+		$(TOP_FILES) $(TOP_TB)
+	vcs $(VCS_FLAGS) -top $(TOP_TOP) -o simv_top \
+		$(TOP_FILES) $(TOP_TB)
+
+top_run: top_compile
+	./simv_top
+# <<< ISSUE 2 -------------------------------------------------------------
+
 # ==========================================
 # Clean
 # ==========================================
@@ -371,4 +406,5 @@ clean: clean_sim
         aes_top_lint aes_top_syntax aes_top_compile aes_top_run \
         aes_mem_lint aes_mem_compile aes_mem_run \
         vectors vectors_clean \
-        wave pll_wave clean clean_sim
+        wave pll_wave clean clean_sim \
+		top_lint top_syntax top_compile top_run 
