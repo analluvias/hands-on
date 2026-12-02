@@ -11,6 +11,12 @@
 //   T5: pll_locked cai                 → sys_rst_n=0 assíncrono
 //   T6: re-lock                        → sequência §4.2 repete
 //   T7: rst_n cai                      → sys_rst_n=0 assíncrono
+//
+// Nota sobre T1/T2:
+//   Com pll_locked=0, sys_clk está GATED (fica em 0). Esperar por
+//   @(posedge sys_clk) nesses casos trava o TB para sempre. Por isso
+//   T1/T2 usam delay fixo (#20) — a asserção de reset é assíncrona e não
+//   depende de borda de clock para ser observada.
 // =============================================================================
 
 `timescale 1ns/1ps
@@ -20,10 +26,18 @@ module minisoc_sys_reset_tb;
 
     localparam int SYS_RST_CYCLES_TB = 4;
 
-    logic sys_clk    = 1'b0;
     logic pll_locked = 1'b0;
     logic rst_n      = 1'b0;
     logic sys_rst_n;
+
+    // Clock gated:
+    //   - clk_ref toggla sempre (a partir de t=0, bordas a cada 5 ns).
+    //   - sys_clk = pll_locked & clk_ref (wire combinacional).
+    //   - Separar clk_ref de sys_clk elimina a race entre a atribuição
+    //     de pll_locked no initial e o #5 do driver de clock.
+    logic clk_ref = 1'b0;
+    always #5 clk_ref = ~clk_ref;
+    wire  sys_clk = pll_locked & clk_ref;
 
     int errors = 0;
 
@@ -36,11 +50,7 @@ module minisoc_sys_reset_tb;
         .sys_rst_n  (sys_rst_n)
     );
 
-    // sys_clk gated — só toggla com pll_locked=1 (espelha o PLL real)
-    always #5 sys_clk = pll_locked & ~sys_clk;
-
-    // Task: espera N ciclos de sys_clk (com pll_locked=1) e depois
-    // verifica o valor de sys_rst_n após um pequeno delta.
+    // Checa sys_rst_n após um delta de settle (1 ns).
     task automatic expect_rst(input logic expected, input string msg);
         #1;
         if (sys_rst_n !== expected) begin
@@ -57,14 +67,14 @@ module minisoc_sys_reset_tb;
         // T1: reset global
         // ------------------------------------------------------------------
         rst_n = 1'b0; pll_locked = 1'b0;
-        repeat (5) @(posedge sys_clk);   // sys_clk não toggla (gated)
+        #20;   // sys_clk está gated (pll_locked=0) — usar delay fixo
         expect_rst(1'b0, "T1: rst_n=0, pll_locked=0 → sys_rst_n=0");
 
         // ------------------------------------------------------------------
         // T2: PLL ainda não liberou
         // ------------------------------------------------------------------
         rst_n = 1'b1;
-        repeat (5) @(posedge sys_clk);
+        #20;   // idem: sys_clk ainda não toggla
         expect_rst(1'b0, "T2: rst_n=1, pll_locked=0 → sys_rst_n=0");
 
         // ------------------------------------------------------------------
