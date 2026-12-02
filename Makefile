@@ -75,8 +75,14 @@ SPI_TOP_TOP   = minisoc_spi_tb
 
 
 # >>> ISSUE 1 — Memory (Semana 6) — variáveis -----------------------------
-MEM_DIR   = rtl/minisoc_mem
-MEM_FILES = $(MEM_DIR)/minisoc_memory.sv
+MEM_DIR       = rtl/minisoc_mem
+MEM_MUX_FILES = $(MEM_DIR)/minisoc_mem_mux.sv
+MEM_MUX_TB    = $(TB_DIR)/minisoc_mem_mux_tb.sv
+MEM_MUX_TOP   = minisoc_mem_mux_tb
+
+# mem_run exercita mux + memória integrados (minisoc_memory_tb.sv)
+MEM_FILES = $(MEM_DIR)/minisoc_memory.sv \
+            $(MEM_DIR)/minisoc_mem_mux.sv
 MEM_TB    = $(TB_DIR)/minisoc_memory_tb.sv
 MEM_TOP   = minisoc_memory_tb
 # <<< ISSUE 1 -------------------------------------------------------------
@@ -109,6 +115,8 @@ VECTORS_DIR    = tb/vectors
 VECTORS_SCRIPT = tools/aes_ref_model.py
 
 # >>> ISSUE 2+4 — AES + Memória (Semana 6) — variáveis ---------------------
+# AES_MEM_FILES inclui o mux externo (Semana 7, Issue 1) porque
+# minisoc_aes_top_tb.sv instancia minisoc_mem_mux + minisoc_memory.
 AES_MEM_FILES = $(RTL_DIR)/minisoc_aes_sbox.sv \
                 $(RTL_DIR)/minisoc_aes_sub_bytes.sv \
                 $(RTL_DIR)/minisoc_aes_shift_rows.sv \
@@ -121,7 +129,8 @@ AES_MEM_FILES = $(RTL_DIR)/minisoc_aes_sbox.sv \
                 $(RTL_DIR)/minisoc_aes_key_exp.sv \
                 $(RTL_DIR)/minisoc_aes_dp.sv \
                 $(RTL_DIR)/minisoc_aes_top.sv \
-                $(MEM_DIR)/minisoc_memory.sv
+                $(MEM_DIR)/minisoc_memory.sv \
+                $(MEM_DIR)/minisoc_mem_mux.sv
 
 AES_MEM_TB  = $(TB_DIR)/minisoc_aes_top_tb.sv
 AES_MEM_TOP = minisoc_aes_top_tb
@@ -258,8 +267,11 @@ spi_run: spi_compile
 	./simv_spi
 
 # >>> ISSUE 1 — Memory (Semana 6) — alvos ---------------------------------
+# mem_* exercita mux + memória INTEGRADOS (minisoc_memory_tb.sv).
+# Para o mux ISOLADO, ver mem_mux_* logo abaixo.
+
 mem_lint:
-	@echo "=== Lint Memory ==="
+	@echo "=== Lint Memory (mux + memória) ==="
 	vlogan $(VLOGAN_FLAGS) $(MEM_FILES)
 
 mem_syntax:
@@ -273,6 +285,23 @@ mem_compile: mem_syntax
 
 mem_run: mem_compile
 	./simv_mem
+
+# >>> ISSUE 1 (Semana 7) — Mux isolado — alvos ----------------------------
+mem_mux_lint:
+	@echo "=== Lint Memory Mux (isolado) ==="
+	vlogan $(VLOGAN_FLAGS) $(MEM_MUX_FILES)
+
+mem_mux_syntax:
+	vlogan $(VLOGAN_FLAGS) $(MEM_MUX_FILES) $(MEM_MUX_TB)
+
+mem_mux_compile: mem_mux_syntax
+	vlogan -full64 -sverilog -kdb -timescale=$(TIMESCALE) \
+		$(MEM_MUX_FILES) $(MEM_MUX_TB)
+	vcs $(VCS_FLAGS) -top $(MEM_MUX_TOP) -o simv_mem_mux \
+		$(MEM_MUX_FILES) $(MEM_MUX_TB)
+
+mem_mux_run: mem_mux_compile
+	./simv_mem_mux
 # <<< ISSUE 1 -------------------------------------------------------------
 
 # >>> ISSUE 2 — AES Top (Semana 6) — alvos --------------------------------
@@ -304,7 +333,7 @@ vectors_clean:
 
 # >>> ISSUE 2+4 — AES + Memória (Semana 6) — alvos ------------------------
 aes_mem_lint:
-	@echo "=== Lint AES + Memory ==="
+	@echo "=== Lint AES + Memory (com mux) ==="
 	vlogan $(VLOGAN_FLAGS) $(AES_MEM_FILES)
 
 aes_mem_compile: vectors
@@ -326,7 +355,6 @@ clean_sim:
 clean: clean_sim
 
 # .PHONY atualizado
-# .PHONY atualizado
 .PHONY: lint syntax compile run \
         pll_lint pll_syntax pll_compile pll_run \
         spi_rx_lint spi_rx_compile spi_rx_run \
@@ -334,6 +362,7 @@ clean: clean_sim
         spi_tx_lint spi_tx_compile spi_tx_run \
         spi_lint spi_compile spi_run \
         mem_lint mem_syntax mem_compile mem_run \
+        mem_mux_lint mem_mux_syntax mem_mux_compile mem_mux_run \
         aes_top_lint aes_top_syntax aes_top_compile aes_top_run \
         aes_mem_lint aes_mem_compile aes_mem_run \
         vectors vectors_clean \

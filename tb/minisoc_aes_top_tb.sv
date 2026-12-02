@@ -2,8 +2,15 @@
 // minisoc_aes_top_tb.sv
 //
 // Testbench de bloco do AES + memória compartilhada (Semana 6, Issue 4).
+// REFATORADO (Semana 7, Issue 1) para a nova arquitetura de memória:
+//   - minisoc_mem_mux   : mux de ownership EXTERNO (puramente combinacional)
+//   - minisoc_memory    : memória single-port "mock" plugada atrás do mux
 //
-// Cobertura:
+// Os acessores (AES engine e interface externa MEMORY DATA) NÃO conhecem
+// a memória em si; eles falam com o mux. Trocar o mock por memória real
+// não exige alteração neste TB nem nos acessores.
+//
+// Cobertura (inalterada):
 //   - 18 casos válidos: ECB/CBC/CTR × encrypt/decrypt × 1/2/256 blocos.
 //     Carrega {MODE}_{DIR}_{N}_input.mem via interface externa,
 //     executa, compara toda a memória com {MODE}_{DIR}_{N}_expected.mem.
@@ -35,6 +42,8 @@ module minisoc_aes_top_tb;
     // =========================================================================
     localparam int WAIT_TIMEOUT_CYCLES = 100_000;
     localparam int MEM_WORDS           = 1024;
+    localparam int ADDR_W              = 10;
+    localparam int DATA_W              = 32;
 
     // Constantes fixas — devem casar com tools/aes_ref_model.py
     localparam logic [127:0] KEY_CONST     = 128'h000102030405060708090a0b0c0d0e0f;
@@ -53,7 +62,7 @@ module minisoc_aes_top_tb;
     always #5.0 mem_clk = ~mem_clk;
 
     // =========================================================================
-    // Sinais do DUT
+    // Sinais do DUT (AES)
     // =========================================================================
     logic          rst_n          = 1'b0;
 
@@ -70,20 +79,37 @@ module minisoc_aes_top_tb;
     logic          status_error;
     logic [8:0]    status_blocks_done;
 
+    // Lado AES do mux (m1_*)
     logic [9:0]    aes_mem_addr;
     logic [31:0]   aes_mem_wdata;
     logic          aes_mem_wr_en;
     logic [31:0]   aes_mem_rdata;
 
+    // =========================================================================
+    // Sinais da interface externa MEMORY DATA (mestre 0 do mux)
+    // =========================================================================
     logic [31:0]   ext_mem_i_data  = '0;
     logic          ext_mem_i_wr_en = 1'b0;
     logic [9:0]    ext_mem_i_addr  = '0;
     logic [31:0]   ext_mem_o_data;
 
+    // =========================================================================
+    // Ownership
+    // =========================================================================
     logic          mem_sel_aes     = 1'b0;
 
     // =========================================================================
-    // DUT
+    // Lado memória (entre mux e mock) — sinais internos do mux
+    // (nomes prefixados com memif_ para não colidir com mem_clk do TB)
+    // =========================================================================
+    logic          memif_clk;
+    logic [9:0]    memif_addr;
+    logic [31:0]   memif_wdata;
+    logic          memif_wr_en;
+    logic [31:0]   memif_rdata;
+
+    // =========================================================================
+    // DUT AES
     // =========================================================================
     minisoc_aes_top u_aes (
         .clk                (clk),
@@ -105,18 +131,50 @@ module minisoc_aes_top_tb;
         .mem_rdata          (aes_mem_rdata)
     );
 
-    minisoc_memory u_mem (
-        .mem_clk     (mem_clk),
-        .mem_i_data  (ext_mem_i_data),
-        .mem_i_wr_en (ext_mem_i_wr_en),
-        .mem_i_addr  (ext_mem_i_addr),
-        .mem_o_data  (ext_mem_o_data),
-        .aes_clk     (clk),
-        .aes_addr    (aes_mem_addr),
-        .aes_wdata   (aes_mem_wdata),
-        .aes_wr_en   (aes_mem_wr_en),
-        .aes_rdata   (aes_mem_rdata),
-        .mem_sel_aes (mem_sel_aes)
+    // =========================================================================
+    // Mux de ownership (NOVO — Semana 7)
+    //
+    //   m0 = interface externa MEMORY DATA
+    //   m1 = AES engine
+    //   sel = mem_sel_aes
+    //   mem_* = lado "memória" (genérico, plug mock hoje / SRAM real amanhã)
+    // =========================================================================
+    minisoc_mem_mux #(
+        .ADDR_W (ADDR_W),
+        .DATA_W (DATA_W)
+    ) u_mux (
+        .m0_clk    (mem_clk),
+        .m0_addr   (ext_mem_i_addr),
+        .m0_wdata  (ext_mem_i_data),
+        .m0_wr_en  (ext_mem_i_wr_en),
+        .m0_rdata  (ext_mem_o_data),
+        .m1_clk    (clk),
+        .m1_addr   (aes_mem_addr),
+        .m1_wdata  (aes_mem_wdata),
+        .m1_wr_en  (aes_mem_wr_en),
+        .m1_rdata  (aes_mem_rdata),
+        .sel       (mem_sel_aes),
+        .mem_clk   (memif_clk),
+        .mem_addr  (memif_addr),
+        .mem_wdata (memif_wdata),
+        .mem_wr_en (memif_wr_en),
+        .mem_rdata (memif_rdata)
+    );
+
+    // =========================================================================
+    // Mock de memória (single-port) — substituível por SRAM real sem
+    // alterar o mux nem os acessores.
+    // =========================================================================
+    minisoc_memory #(
+        .ADDR_W (ADDR_W),
+        .DATA_W (DATA_W),
+        .DEPTH  (MEM_WORDS)
+    ) u_mem (
+        .clk   (memif_clk),
+        .addr  (memif_addr),
+        .wdata (memif_wdata),
+        .wr_en (memif_wr_en),
+        .rdata (memif_rdata)
     );
 
     // =========================================================================
@@ -134,7 +192,7 @@ module minisoc_aes_top_tb;
     int case_errors;
     logic timed_out;
 
-        // =========================================================================
+    // =========================================================================
     // Helpers de metadata — desempacotam VALID_CASES[i] e INVALID_CASES[i]
     // =========================================================================
     function automatic logic [2:0] case_mode(input logic [15:0] packed_case);
@@ -178,6 +236,10 @@ module minisoc_aes_top_tb;
 
     // =========================================================================
     // Tasks auxiliares
+    //
+    // ext_write/ext_read operam no domínio mem_clk com ownership externo.
+    // O contrato (§7.2) garante que ninguém troca ownership durante estes
+    // acessos — os tasks não mexem em mem_sel_aes.
     // =========================================================================
     task automatic ext_write(input logic [9:0] addr, input logic [31:0] data);
         @(negedge mem_clk);
@@ -269,7 +331,7 @@ module minisoc_aes_top_tb;
         // 1) Carrega arquivos .mem
         load_mem_files(valid_input_path(idx), valid_expected_path(idx));
 
-        // 2) Ownership externo
+        // 2) Ownership externo (mux: sel=0 → m0 dirige a memória)
         @(negedge clk);
         mem_sel_aes = 1'b0;
         repeat (2) @(posedge clk);
@@ -288,7 +350,7 @@ module minisoc_aes_top_tb;
         cfg_decrypt    = case_decrypt(VALID_CASES[idx]);
         repeat (2) @(posedge clk);
 
-        // 5) Ownership AES (swap com AES ocioso — §7.2)
+        // 5) Ownership AES (mux: sel=1 → m1 dirige a memória) — swap com AES ocioso (§7.2)
         @(negedge clk);
         mem_sel_aes = 1'b1;
         repeat (2) @(posedge clk);
@@ -452,7 +514,8 @@ module minisoc_aes_top_tb;
         repeat (20) @(posedge clk);
 
         $display("=================================================");
-        $display(" MiniSoC AES + Memory — bloco TB (Semana 6)");
+        $display(" MiniSoC AES + Mem Mux + Memory — bloco TB");
+        $display(" (Semana 6 caso + Semana 7 arquitetura nova)");
         $display("=================================================");
 
         // --- Casos válidos ---
