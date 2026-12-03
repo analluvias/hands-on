@@ -161,6 +161,7 @@ SYS_RST_TOP   = minisoc_sys_reset_tb
 # <<< ISSUE 3 -------------------------------------------------------------
 
 # >>> ISSUE 4 (Semana 7) — End-to-end §9 — variáveis --------------------
+PLL_DIV   ?= 1
 E2E_FILES = $(TOP_FILES)
 E2E_TB    = $(TB_DIR)/minisoc_top_e2e_tb.sv
 E2E_TOP   = minisoc_top_e2e_tb
@@ -427,7 +428,7 @@ e2e_compile:
 		$(E2E_FILES) $(E2E_TB)
 
 e2e_run: e2e_compile
-	./simv_e2e | tee e2e_run.log
+	./simv_e2e +PLL_DIV=$(PLL_DIV) | tee e2e_run_div$(PLL_DIV).log
 # <<< ISSUE 4 -------------------------------------------------------------
 
 
