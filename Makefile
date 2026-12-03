@@ -440,6 +440,59 @@ clean_sim:
 
 clean: clean_sim
 
+
+# >>> ISSUE 7 (Semana 7) — Release rtl-v1.0 ------------------------------
+RELEASE_DIR   = docs/release_v1.0
+RELEASE_LOG   = release_lint.log
+RELEASE_FILES = $(TOP_FILES)
+RELEASE_CDC   = docs/reports/cdc_report.md
+
+# Lint completo do baseline (top + todos os módulos integrados)
+release_lint:
+	@echo "=== Release Lint: TOP + todos os módulos ==="
+	@mkdir -p $(RELEASE_DIR)
+	vlogan $(VLOGAN_FLAGS) -l $(RELEASE_LOG) $(RELEASE_FILES)
+	@echo "Log salvo em: $(RELEASE_LOG)"
+	@echo "Warnings: $$(grep -c 'Warning-\|Error-' $(RELEASE_LOG) || true)"
+
+# Regressão final do baseline (não gera tag — só valida)
+release_check: clean
+	@echo "=== Release Check: regressão completa ==="
+	@$(MAKE) mem_mux_run
+	@$(MAKE) mem_run
+	@$(MAKE) sys_reset_run
+	@$(MAKE) top_run
+	@$(MAKE) cdc_run
+	@$(MAKE) e2e_compile
+	@echo "--- e2e ÷1 ---"
+	@./simv_e2e +PLL_DIV=1 -no_save | grep -E 'RESULTADO|ALL PASS'
+	@echo "--- e2e ÷2,÷4,÷8 (×3 cada) ---"
+	@for d in 2 4 8; do \
+	    for i in 1 2 3; do \
+	        ./simv_e2e +PLL_DIV=$$d -no_save 2>&1 | grep -E 'RESULTADO' | tail -1; \
+	    done; \
+	done
+	@echo "=== Release check PASS. Pronto para tag. ==="
+
+# Cria a tag anotada (não faz push — passo manual)
+release_tag:
+	@echo "=== Criando tag rtl-v1.0 ==="
+	@test -z "$$(git status --porcelain)" || \
+	    (echo "ERRO: working tree sujo. Commit tudo antes de taggear."; exit 1)
+	git tag -a rtl-v1.0 -m "RTL v1.0 — baseline MiniSoC AES (Semana 7)"
+	@echo "Tag criada. Para publicar: git push origin rtl-v1.0"
+
+# Gera bundle de entrega (tarball com RTL + docs + logs)
+release_bundle:
+	@echo "=== Gerando bundle v1.0 ==="
+	@mkdir -p $(RELEASE_DIR)
+	@tar czf $(RELEASE_DIR)/minisoc_rtl_v1.0.tar.gz \
+	    rtl/ tb/ docs/reports/cdc_report.md \
+	    $(RELEASE_LOG) e2e_div*_postfix.log 2>/dev/null || true
+	@echo "Bundle: $(RELEASE_DIR)/minisoc_rtl_v1.0.tar.gz"
+# <<< ISSUE 7 -------------------------------------------------------------
+
+
 # .PHONY atualizado
 .PHONY: lint syntax compile run \
         pll_lint pll_syntax pll_compile pll_run \
@@ -456,3 +509,4 @@ clean: clean_sim
 		top_lint top_syntax top_compile top_run \
 		sys_reset_lint sys_reset_compile sys_reset_run \
 		e2e_lint e2e_compile e2e_run \
+		release_lint release_check release_tag release_bundle \

@@ -420,6 +420,31 @@ caminho de sincronização.
 | `make e2e_run PLL_DIV=4` | **0/1 PASS** | **1/1 PASS** |
 | `make e2e_run PLL_DIV=8` | **0/1 PASS** | **1/1 PASS** |
 
+```
+[ana.meira@srv-microeletronica3 hands-on]$ for d in 1 2 4 8; do
+> 
+>     echo "=== PLL_DIV=$d ==="
+> 
+>     for i in $(seq 1 10); do
+> 
+>         ./simv_e2e +PLL_DIV=$d 2>&1 | grep -E 'RESULTADO' | tail -1
+> 
+>     done > e2e_div${d}_postfix.log
+> 
+>     echo "  → $(grep -c '14/14 PASS' e2e_div${d}_postfix.log)/10 PASS"
+> 
+> done
+=== PLL_DIV=1 ===
+  → 10/10 PASS
+=== PLL_DIV=2 ===
+  → 10/10 PASS
+=== PLL_DIV=4 ===
+  → 10/10 PASS
+=== PLL_DIV=8 ===
+  → 10/10 PASS
+
+```
+
 ### 11.2 Conclusão
 
 - **V-1** corrigida: ÷2/÷4/÷8 agora capturam START consistentemente.
