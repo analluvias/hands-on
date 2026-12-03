@@ -72,7 +72,7 @@ module minisoc_aes_top_tb;
     logic [8:0]    cfg_num_blocks = '0;
     logic [2:0]    cfg_mode       = '0;
     logic          cfg_decrypt    = 1'b0;
-    logic          cmd_start      = 1'b0;
+    logic          cmd_start_toggle = 1'b0;
 
     logic          status_busy;
     logic          status_done;
@@ -120,7 +120,7 @@ module minisoc_aes_top_tb;
         .cfg_num_blocks     (cfg_num_blocks),
         .cfg_mode           (cfg_mode),
         .cfg_decrypt        (cfg_decrypt),
-        .cmd_start          (cmd_start),
+        .cmd_start_toggle   (cmd_start_toggle),
         .status_busy        (status_busy),
         .status_done        (status_done),
         .status_error       (status_error),
@@ -259,11 +259,12 @@ module minisoc_aes_top_tb;
         data = ext_mem_o_data;
     endtask
 
-    task automatic pulse_start();
+    // V-1 fix: cmd_start_toggle (toggle de 1 bit) em vez de pulse.
+    // Após o toggle, o DUT faz 2FF + edge detect internamente;
+    // o pulse local cmd_start_sync chega à FSM ~2-3 ciclos depois.
+    task automatic toggle_start();
         @(negedge clk);
-        cmd_start = 1'b1;
-        @(negedge clk);
-        cmd_start = 1'b0;
+        cmd_start_toggle = ~cmd_start_toggle;
     endtask
 
     // Aguarda DONE=0 (limpeza do START), depois DONE=1 ou ERROR=1.
@@ -356,7 +357,7 @@ module minisoc_aes_top_tb;
         repeat (2) @(posedge clk);
 
         // 6) START
-        pulse_start();
+        toggle_start();
 
         // 7) Aguarda DONE/ERROR
         wait_done_or_error(timed_out);
@@ -451,7 +452,7 @@ module minisoc_aes_top_tb;
         repeat (2) @(posedge clk);
 
         // START
-        pulse_start();
+        toggle_start();
 
         // Aguarda ERROR
         wait_done_or_error(timed_out);

@@ -1,69 +1,97 @@
 // =============================================================================
-// minisoc_aes_top.sv
+// minisoc_aes_top.sv — versão Issue 6 (Semana 7)
 //
-// Controlador do AES engine + interface de memória (Block Guide §8).
+// Mudanças vs. versão anterior:
+//   V-1: input cmd_start_toggle (toggle de clk). Internamente, 2FF + edge
+//        detect em sys_clk geram o pulse local cmd_start_sync consumido pela
+//        FSM. O input cmd_start (pulse) foi removido — o TB do módulo
+//        atualiza para o novo nome.
+//   V-3: 2FF em cfg_* (V-3) no lado sys_clk. FSM captura cfg_*_sync.
 //
-// Integra:
-//   - minisoc_aes_key_exp (expansão AES-128, 11 round keys)
-//   - minisoc_aes_dp      (datapath uma rodada/ciclo, cipher + inv cipher)
-//
-// Modos implementados (nesta milestone): ECB (000), CBC (001), CTR (101).
-//   - Encrypt e decrypt para ECB/CBC.
-//   - CTR: primitive SEMPRE encrypt (§8.2); DECRYPT é ignorado para o AES.
-//
-// Modos NÃO implementados (milestone atual):
-//   - PCBC (010), CFB (011), OFB (100): reservados para Semana 10.
-//   - Reservados (110, 111).
-//   Configurar qualquer um destes produz ERROR e encerra sem processar.
-//
-// Contrato com o datapath (ver cabeçalho minisoc_aes_dp.sv):
-//   - state_in já inclui XOR de chaining + round key inicial.
-//   - round_idx = round_cnt + 1 (cipher) ou 9 - round_cnt (inv_cipher).
-//   - rk inicial = rk[0] (cipher) ou rk[10] (InvCipher), aplicado no FSM.
-//
-// Fluxo (por bloco, in-place):
-//   FETCH_0..4 → ROUNDS×10 → WRITE_0..3
-//   4 palavras lidas, 128 bits processados, 4 palavras escritas na mesma base.
-//
-// Timing de memória: 1 ciclo de leitura (word i apresentada em FETCH_i, lida
-// em FETCH_{i+1}). 4 palavras ⇒ 5 ciclos de FETCH; o último (FETCH_4)
-// combina captura de word 3 + cálculo de state_in + entrada em ROUNDS.
-//
-// Ownership: o AES NÃO altera MEM_SEL_AES. Pressupõe que o firmware já
-// entregou a memória ao AES antes de START e a devolve após DONE (§7.2/§9).
+// Todo o resto do FSM e do datapath permanece idêntico.
 // =============================================================================
 
 `default_nettype none
 
 module minisoc_aes_top (
-    input  logic         clk,            // sys_clk (PLL locked)
-    input  logic         rst_n,          // async, ativo baixo
+    input  logic         clk,            // sys_clk
+    input  logic         rst_n,          // sys_rst_n
 
-    // ----- Configuração vinda do SPI (quasi-estática) ----------------------
+    // Config (clk domain; 2FF interno → cfg_*_sync)
     input  logic [127:0] cfg_key,
     input  logic [127:0] cfg_iv,
     input  logic [63:0]  cfg_counter,
     input  logic [8:0]   cfg_num_blocks,
     input  logic [2:0]   cfg_mode,
     input  logic         cfg_decrypt,
-    input  logic         cmd_start,      // pulso de 1 ciclo
 
-    // ----- Status para o SPI ----------------------------------------------
+    // START: toggle vindo de clk; sincronizado internamente
+    input  logic         cmd_start_toggle,
+
+    // Status (raw, sys_clk domain — serão sincronizados em spi_core)
     output logic         status_busy,
-    output logic         status_done,    // sticky
-    output logic         status_error,   // sticky
+    output logic         status_done,
+    output logic         status_error,
     output logic [8:0]   status_blocks_done,
 
-    // ----- Interface de memória (lado AES) --------------------------------
+    // Interface de memória
     output logic [9:0]   mem_addr,
     output logic [31:0]  mem_wdata,
     output logic         mem_wr_en,
     input  logic [31:0]  mem_rdata
 );
 
-    // -------------------------------------------------------------------------
-    // Captura de configuração (no START)
-    // -------------------------------------------------------------------------
+    // =========================================================================
+    // V-1: 2FF + edge detect no cmd_start_toggle (clk → sys_clk)
+    // =========================================================================
+    (* async_reg = "true" *) logic cs_ff1, cs_ff2;
+    logic cs_ff3;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            cs_ff1 <= 1'b0;
+            cs_ff2 <= 1'b0;
+            cs_ff3 <= 1'b0;
+        end else begin
+            cs_ff1 <= cmd_start_toggle;
+            cs_ff2 <= cs_ff1;
+            cs_ff3 <= cs_ff2;
+        end
+    end
+
+    wire cmd_start_sync = cs_ff2 ^ cs_ff3;
+
+    // =========================================================================
+    // V-3: 2FF em cfg_* (clk → sys_clk)
+    // =========================================================================
+    (* async_reg = "true" *) logic [127:0] key_s1,  key_s2;
+    (* async_reg = "true" *) logic [127:0] iv_s1,   iv_s2;
+    (* async_reg = "true" *) logic [63:0]  ctr_s1,  ctr_s2;
+    (* async_reg = "true" *) logic [8:0]   nb_s1,   nb_s2;
+    (* async_reg = "true" *) logic [2:0]   mode_s1, mode_s2;
+    (* async_reg = "true" *) logic         dec_s1,  dec_s2;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            key_s1 <= '0; key_s2 <= '0;
+            iv_s1  <= '0; iv_s2  <= '0;
+            ctr_s1 <= '0; ctr_s2 <= '0;
+            nb_s1  <= '0; nb_s2  <= '0;
+            mode_s1 <= '0; mode_s2 <= '0;
+            dec_s1  <= '0; dec_s2  <= '0;
+        end else begin
+            key_s1  <= cfg_key;         key_s2  <= key_s1;
+            iv_s1   <= cfg_iv;          iv_s2   <= iv_s1;
+            ctr_s1  <= cfg_counter;     ctr_s2  <= ctr_s1;
+            nb_s1   <= cfg_num_blocks;  nb_s2   <= nb_s1;
+            mode_s1 <= cfg_mode;        mode_s2 <= mode_s1;
+            dec_s1  <= cfg_decrypt;     dec_s2  <= dec_s1;
+        end
+    end
+
+    // =========================================================================
+    // Captura de config (no START) — usa versões sincronizadas
+    // =========================================================================
     logic [127:0] c_key;
     logic [127:0] c_iv;
     logic [63:0]  c_counter;
@@ -71,82 +99,51 @@ module minisoc_aes_top (
     logic [2:0]   c_mode;
     logic         c_decrypt;
 
-    // -------------------------------------------------------------------------
-    // Chaining / CTR
-    // -------------------------------------------------------------------------
-    logic [127:0] chain_reg;             // IV (CBC block 0) / prev ciphertext
-    logic [63:0]  ctr_reg;               // contador de 64 bits (§8.2 CTR)
+    logic [127:0] chain_reg;
+    logic [63:0]  ctr_reg;
 
-    // -------------------------------------------------------------------------
-    // Tracking de bloco
-    // -------------------------------------------------------------------------
-    logic [8:0]   block_idx;             // 0 .. num_blocks-1
+    logic [8:0]   block_idx;
     logic [8:0]   blocks_done_q;
 
-    // -------------------------------------------------------------------------
-    // Palavras lidas da memória (word0 = MSB, §7.1)
-    // -------------------------------------------------------------------------
     logic [31:0]  q0, q1, q2, q3;
     wire  [127:0] fetched_data      = {q0, q1, q2, q3};
-    wire  [127:0] fetched_data_next = {q0, q1, q2, mem_rdata}; // durante FETCH_4
+    wire  [127:0] fetched_data_next = {q0, q1, q2, mem_rdata};
 
-    // -------------------------------------------------------------------------
-    // Estado do datapath
-    // -------------------------------------------------------------------------
     logic [127:0] state_reg;
     logic [3:0]   round_cnt;
     logic [3:0]   dp_round_idx;
     wire  [127:0] dp_round_key;
     wire  [127:0] dp_out;
 
-    // -------------------------------------------------------------------------
-    // Key expansion
-    // -------------------------------------------------------------------------
     logic         key_start;
     logic         key_ready;
 
-    // -------------------------------------------------------------------------
-    // Sub-counters
-    // -------------------------------------------------------------------------
-    logic [2:0]   fetch_cnt;             // 0..4
-    logic [1:0]   write_cnt;             // 0..3
+    logic [2:0]   fetch_cnt;
+    logic [1:0]   write_cnt;
 
-    // -------------------------------------------------------------------------
-    // FSM
-    // -------------------------------------------------------------------------
     typedef enum logic [2:0] {
         ST_IDLE,
         ST_VALIDATE,
-        ST_KEY_START,     // pulso de 1 ciclo em key_start
-        ST_KEY_WAIT,      // aguarda key_exp.ready
-        ST_FETCH,         // 5 ciclos: 4 palavras + state_in
-        ST_ROUNDS,        // 10 ciclos
-        ST_WRITE          // 4 ciclos
+        ST_KEY_START,
+        ST_KEY_WAIT,
+        ST_FETCH,
+        ST_ROUNDS,
+        ST_WRITE
     } state_t;
 
     state_t state;
 
-    // -------------------------------------------------------------------------
-    // Sticky flags
-    // -------------------------------------------------------------------------
     logic done_q, error_q;
 
-    // -------------------------------------------------------------------------
+    // =========================================================================
     // Derivados
-    // -------------------------------------------------------------------------
-    // use_inv alinhado com minisoc_aes_dp::use_inv (para escolher round_idx).
+    // =========================================================================
     wire use_inv = c_decrypt && (c_mode != 3'b101);
 
-    // Validação: NUM_BLOCKS ∈ [1,256]; MODE ∈ {0,1,5}.
     wire cfg_valid = (c_num_blocks != 9'd0)
                   && (c_num_blocks <= 9'd256)
                   && ((c_mode == 3'b000) || (c_mode == 3'b001) || (c_mode == 3'b101));
 
-    // -------------------------------------------------------------------------
-    // Entrada do AES primitive (pré-round-key)
-    //   ECB enc/dec, CBC dec, CTR: usa dados do bloco (CTR usa IV^counter)
-    //   CBC enc                  : plaintext ^ chaining
-    // -------------------------------------------------------------------------
     wire [127:0] ctr_iv_xor = c_iv ^ {64'h0, ctr_reg};
 
     wire [127:0] aes_input_pre_rk;
@@ -154,22 +151,12 @@ module minisoc_aes_top (
                             : (c_mode == 3'b001 && !use_inv)        ? (fetched_data_next ^ chain_reg)
                             :                                          fetched_data_next;
 
-    // Estado inicial do AES (com round key inicial aplicada pelo FSM).
     wire [127:0] state_in_initial = aes_input_pre_rk ^ dp_round_key;
 
-    // -------------------------------------------------------------------------
-    // Dados finais do bloco (escrita in-place)
-    //   ECB / CBC enc: state_reg (ciphertext ou plaintext recuperado)
-    //   CBC dec      : state_reg ^ chaining (prev ciphertext / IV)
-    //   CTR          : fetched_data ^ keystream
-    // -------------------------------------------------------------------------
     wire [127:0] final_data = (c_mode == 3'b101)                    ? (fetched_data ^ state_reg)
                             : (c_mode == 3'b001 && use_inv)         ? (state_reg ^ chain_reg)
                             :                                          state_reg;
 
-    // -------------------------------------------------------------------------
-    // Base de endereço do bloco corrente (4 palavras por bloco, §7.1)
-    // -------------------------------------------------------------------------
     wire [9:0] block_base = {block_idx[7:0], 2'b00};
 
     // =========================================================================
@@ -195,9 +182,7 @@ module minisoc_aes_top (
     );
 
     // =========================================================================
-    // Seleção de round_idx
-    //   FETCH_4 : rk inicial (cipher: rk[0], inv: rk[10])
-    //   ROUNDS  : rk[1..10] (cipher) ou rk[9..0] (inv)
+    // round_idx
     // =========================================================================
     always_comb begin
         if (state == ST_FETCH && fetch_cnt == 3'd4)
@@ -209,7 +194,7 @@ module minisoc_aes_top (
     end
 
     // =========================================================================
-    // Interface de memória (combinacional)
+    // Interface de memória
     // =========================================================================
     always_comb begin
         mem_addr  = 10'd0;
@@ -218,7 +203,6 @@ module minisoc_aes_top (
 
         case (state)
             ST_FETCH: begin
-                // 5 ciclos: 4 palavras (0..3) + 1 de preparação
                 mem_addr  = block_base + {7'd0, fetch_cnt};
                 mem_wr_en = 1'b0;
             end
@@ -232,16 +216,12 @@ module minisoc_aes_top (
                     2'd3: mem_wdata = final_data[31:0];
                 endcase
             end
-            default: begin
-                mem_addr  = 10'd0;
-                mem_wdata = 32'd0;
-                mem_wr_en = 1'b0;
-            end
+            default: ;
         endcase
     end
 
     // =========================================================================
-    // FSM principal
+    // FSM — usa cmd_start_sync e cfg_*_sync
     // =========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -268,27 +248,24 @@ module minisoc_aes_top (
             done_q        <= 1'b0;
             error_q       <= 1'b0;
         end else begin
-            // Default: key_start é pulso de 1 ciclo.
             key_start <= 1'b0;
 
             case (state)
-                // -------------------------------------------------------------
                 ST_IDLE: begin
-                    if (cmd_start) begin
-                        // Captura config + limpa flags sticky (novo START).
-                        c_key         <= cfg_key;
-                        c_iv          <= cfg_iv;
-                        c_counter     <= cfg_counter;
-                        c_num_blocks  <= cfg_num_blocks;
-                        c_mode        <= cfg_mode;
-                        c_decrypt     <= cfg_decrypt;
+                    if (cmd_start_sync) begin
+                        // Usa cfg_* SINCRONIZADOS (V-3)
+                        c_key         <= key_s2;
+                        c_iv          <= iv_s2;
+                        c_counter     <= ctr_s2;
+                        c_num_blocks  <= nb_s2;
+                        c_mode        <= mode_s2;
+                        c_decrypt     <= dec_s2;
                         done_q        <= 1'b0;
                         error_q       <= 1'b0;
                         state         <= ST_VALIDATE;
                     end
                 end
 
-                // -------------------------------------------------------------
                 ST_VALIDATE: begin
                     blocks_done_q <= 9'd0;
                     if (cfg_valid) begin
@@ -303,15 +280,10 @@ module minisoc_aes_top (
                     end
                 end
 
-                // -------------------------------------------------------------
                 ST_KEY_START: begin
-                    // key_start foi pulsado no ciclo anterior.
-                    // Este estado garante que o key_ready "sticky" de uma
-                    // operação anterior não seja confundido com o desta.
                     state <= ST_KEY_WAIT;
                 end
 
-                // -------------------------------------------------------------
                 ST_KEY_WAIT: begin
                     if (key_ready) begin
                         fetch_cnt <= 3'd0;
@@ -319,7 +291,6 @@ module minisoc_aes_top (
                     end
                 end
 
-                // -------------------------------------------------------------
                 ST_FETCH: begin
                     case (fetch_cnt)
                         3'd0: fetch_cnt <= 3'd1;
@@ -327,7 +298,6 @@ module minisoc_aes_top (
                         3'd2: begin q1 <= mem_rdata; fetch_cnt <= 3'd3; end
                         3'd3: begin q2 <= mem_rdata; fetch_cnt <= 3'd4; end
                         3'd4: begin
-                            // Última palavra + state_in (inclui rk inicial e chaining).
                             q3        <= mem_rdata;
                             state_reg <= state_in_initial;
                             round_cnt <= 4'd0;
@@ -337,7 +307,6 @@ module minisoc_aes_top (
                     endcase
                 end
 
-                // -------------------------------------------------------------
                 ST_ROUNDS: begin
                     state_reg <= dp_out;
                     if (round_cnt == 4'd9) begin
@@ -348,16 +317,11 @@ module minisoc_aes_top (
                     end
                 end
 
-                // -------------------------------------------------------------
                 ST_WRITE: begin
                     if (write_cnt == 2'd3) begin
-                        // Última palavra escrita. Atualiza chaining / CTR.
                         if (c_mode == 3'b001) begin
-                            // CBC: enc → próximo chain = ciphertext (output);
-                            //      dec → próximo chain = ciphertext (input).
                             chain_reg <= use_inv ? fetched_data : state_reg;
                         end else if (c_mode == 3'b101) begin
-                            // CTR: incrementa contador de 64 bits.
                             ctr_reg <= ctr_reg + 64'd1;
                         end
 
@@ -376,15 +340,11 @@ module minisoc_aes_top (
                     end
                 end
 
-                // -------------------------------------------------------------
                 default: state <= ST_IDLE;
             endcase
         end
     end
 
-    // =========================================================================
-    // Status outputs
-    // =========================================================================
     assign status_busy        = (state != ST_IDLE);
     assign status_done        = done_q;
     assign status_error       = error_q;

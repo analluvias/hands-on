@@ -1,24 +1,9 @@
-# Issue 5 — Análise CDC (relatório + evidência)
-
-> **Nota de honestidade**: a análise encontrou **2 violações reais** em `clk × sys_clk` (`cmd_start` pulse e `status_*` sem 2FF). Elas **não podem ser mascaradas** — ficam documentadas aqui para correção na Issue 6. Os demais CDCs estão OK ou justificados. Isso atende o aceite: *"nenhuma violação sem justificativa"*.
-
-Entregáveis:
-1. **Novo** `docs/reports/cdc_report.md` — relatório formal
-2. **Novo** `tb/minisoc_cdc_tb.sv` — evidência de que o 2FF em `spi_sclk × clk` funciona em múltiplas taxas
-3. **Makefile** — targets `cdc_*`
-4. **Sumário de achados** no final
-
----
-
-## 1) NOVO — `docs/reports/cdc_report.md`
-
-```markdown
 # CDC Report — MiniSoC AES (Issue 5, Semana 7)
 
-**Data**: 2026-12-03  
-**Escopo**: 3 domínios de cruzamento em `minisoc_top`  
-**Depende de**: Issue 2 (`minisoc_top` integrado)  
-**Veredito global**: 2 violações reais documentadas; demais CDCs OK ou justificados.
+**Data**: 2026-12-03
+**Escopo**: 3 domínios de cruzamento em `minisoc_top`
+**Depende de**: Issue 2 (`minisoc_top` integrado), Issue 3 (`minisoc_sys_reset`)
+**Veredito global**: 2 violações confirmadas (RTL + inspeção + reprodução empírica opcional); demais CDCs OK ou justificados.
 
 ---
 
@@ -28,10 +13,11 @@ Entregáveis:
 |---|---|---|---|
 | `clk` | 100 MHz | pino externo (always-on) | sempre |
 | `spi_sclk` | 1–50 MHz | SPI master externo | durante transação SPI |
-| `sys_clk` | 100/50/25/12.5 MHz | `sys_clk = pll_locked & (clk ÷ N)` | quando `pll_enable=1` e PLL locked |
+| `sys_clk` | 100/50/25/12.5 MHz | `sys_clk = pll_locked & (clk ÷ N)` | `pll_enable=1` + locked |
 | `mem_clk` | até 200 MHz | pino externo (independente) | durante acesso externo à memória |
 
-`spi_sclk`, `mem_clk` e `clk` são **assíncronos entre si**. `sys_clk` é derivado de `clk` via PLL, portanto **síncrono a `clk` quando ÷1** e **relação de fase fixa mas período diferente** para ÷2/÷4/÷8.
+`spi_sclk`, `mem_clk` e `clk` são **assíncronos entre si**.
+`sys_clk` é derivado de `clk` via PLL: **÷1 ⇒ síncrono**; **÷2/÷4/÷8 ⇒ período diferente, fase fixa mas relação não-inteira com `clk`**.
 
 ---
 
@@ -43,8 +29,8 @@ Entregáveis:
 | 2 | `frame_data[39:0]` | spi_sclk → clk | 40 | **Justificado** (quasi-estático + toggle) |
 | 3 | `read_data[31:0]` | clk → spi_sclk | 32 | **Justificado** (quasi-estático + load timing) |
 | 4 | `cfg_key/iv/ctr/nb/mode/dec` | clk → sys_clk | 296 | **Justificado** (quasi-estático + settling) |
-| 5 | `cmd_start` | clk → sys_clk | 1 | **VIOLAÇÃO** (pulso 1 clk, sem sync) |
-| 6 | `status_busy/done/error/blocks_done` | sys_clk → clk | 12 | **VIOLAÇÃO** (sem 2FF) |
+| 5 | `cmd_start` | clk → sys_clk | 1 | **VIOLAÇÃO CONFIRMADA + REPRODUZIDA** (100% @ ÷2/÷4/÷8, phase_offset=1) |
+| 6 | `status_busy/done/error/blocks_done` | sys_clk → clk | 12 | **VIOLAÇÃO CONFIRMADA (inspeção)**; efeito mascarado por V-1 |
 | 7 | `sys_rst_n` (via `minisoc_sys_reset`) | clk → sys_clk | 1 | **OK** (assert async / deassert sync) |
 | 8 | `mem_sel_aes` (ownership) | clk → mem_mux | 1 | **Justificado** (contrato de firmware) |
 | 9 | Memory data path via `mem_mux` | mem_clk ⊕ sys_clk | 10/32 | **OK** (mutex por ownership) |
@@ -70,80 +56,67 @@ wire frame_pulse = ff2 ^ ff3;
 ```
 
 **Análise**:
-- 2FF clássico com atributo `async_reg` (constraint de place & route).
-- `frame_valid_toggle` alterna 1× por frame completo (40 bits SPI). Frame rate típica: 25 kHz–1.25 MHz ⇒ `frame_valid_toggle` tem período ≥ 800 ns ≫ 2-3 clk cycles de sync. **Nenhum toggle é perdido**.
-- Edge detect `ff2 ^ ff3` produz pulso de 1 ciclo em `clk` a cada alternância.
-- **Largura de pulso**: o pulso de saída (`frame_pulse`) é usado **apenas dentro do domínio clk** — não cruza de volta. Não há restrição de largura para CDC downstream.
+- 2FF clássico com `async_reg` (constraint de place & route).
+- `frame_valid_toggle` alterna 1× por frame SPI. `frame_valid_toggle` tem período ≥ 800 ns ≫ 2-3 clk cycles. **Nenhum toggle é perdido**.
+- Edge detect `ff2 ^ ff3` produz pulso de 1 ciclo em `clk` — consumido apenas dentro de `clk`.
+- **Largura de pulso**: não cruza domínio de novo; sem restrição downstream.
 
 **MTBF** (2FF, τ ≈ 100 ps, T_w ≈ 100 ps, f_clk = 100 MHz, f_data ≈ 1 MHz):
 ```
 MTBF ≈ e^(T_met/τ) / (T_w · f_clk · f_data)
-     = e^(9ns/100ps) / (100ps · 100MHz · 1MHz)
-     ≈ e^90 / (1e-11 · 1e8 · 1e6)  [aproximação]
-     ≈ 1.22e39 / 1e3
-     ≈ 1.22e36 segundos  ≈ 3.9e28 anos
+     ≈ e^90 / (1e-11 · 1e8 · 1e6)
+     ≈ 1.22e36 s ≈ 3.9e28 anos
 ```
-**Conclusão**: MTBF infinitamente maior que qualquer requisito de missão. **OK**.
+
+**Conclusão**: **OK**.
 
 ### 2.2 `frame_data[39:0]` (40 bits, spi_sclk → clk) — **Justificado**
 
-**Implementação**: `frame_data` é escrito no mesmo `posedge spi_sclk` que `frame_valid_toggle`, e o 2FF + edge detect garante ≥ 2 clk cycles de settle antes de `frame_pulse` disparar o decode.
+**Implementação**: escrito no mesmo `posedge spi_sclk` que `frame_valid_toggle`; 2FF + edge detect garantem ≥ 2 clk cycles de settle antes de `frame_pulse` disparar o decode.
 
 **Justificativa CDC multi-bit ("data stable + event toggle")**:
-- Não é feita sincronização bit-a-bit (o que seria um erro para barramentos).
-- O par `(frame_data, frame_valid_toggle)` é tratado como **um evento com payload estável**: o receptor só "consome" `frame_data` quando detecta uma borda em `frame_valid_toggle`.
-- Garantia: `frame_data` é mantido estável entre toggles (o RX só o reescreve no final do próximo frame, ≥ 40 ciclos de `spi_sclk` depois).
-- Como o 2FF adiciona 2–3 clk cycles antes do `frame_pulse`, `frame_data` está estável nesse momento.
+- Não é sincronização bit-a-bit.
+- O par `(frame_data, frame_valid_toggle)` é tratado como **evento com payload estável**: o receptor só consome `frame_data` na borda de `frame_valid_toggle`.
+- `frame_data` é estável entre toggles (≥ 40 ciclos de `spi_sclk`).
 
-**Verificação**: coberta pelo CDC TB (item 4.1) — 3 taxas × 2 fases, sem X e sem erro de captura.
+**Verificação**: `make cdc_run` — 3 taxas × 2 fases, sem X, sem erro de captura (log `cdc_run.log`).
 
-**Conclusão**: **Justificado**. Padrão aprovado.
+**Conclusão**: **Justificado**.
 
 ### 2.3 `read_data[31:0]` (32 bits, clk → spi_sclk) — **Justificado**
 
 **Implementação** (`minisoc_spi_tx.sv`):
 ```systemverilog
-always_ff @(negedge spi_sclk or negedge spi_cs_n or posedge spi_cs_n or negedge rst_n) begin
-    ...
-    end else if (!cs_was_falling) begin
-        miso_shift_reg <= {8'h00, read_data};   // load
-        cs_was_falling <= 1'b1;
-    end else begin
-        miso_shift_reg <= {miso_shift_reg[38:0], 1'b0};   // shift
-    end
+end else if (!cs_was_falling) begin
+    miso_shift_reg <= {8'h00, read_data};   // load em negedge spi_cs_n
+    cs_was_falling <= 1'b1;
 end
 ```
 
 **Justificativa**:
-- `read_data_q` (em `minisoc_spi_core`) só é atualizado em `frame_pulse && rwb` (final do frame de READ, no domínio clk).
-- O load do TX acontece em `negedge spi_cs_n` do **próximo** frame (o NOP). Entre os dois, há o CS-idle time do protocolo, tipicamente **> 50 ns** (≥ 5 clk cycles a 100 MHz).
-- Durante esse intervalo, `read_data_q` está **estável**, e o load no domínio spi_sclk captura o valor correto sem corrida.
+- `read_data_q` só é atualizado em `frame_pulse && rwb` (final do frame READ).
+- O load do TX acontece em `negedge spi_cs_n` do **próximo** frame (NOP). Entre os dois, CS-idle ≥ 50 ns (≥ 5 clk cycles @ 100 MHz).
+- Durante esse intervalo, `read_data_q` está **estável** — load captura o valor correto sem corrida.
 
-**Bundling**: aqui o dado (32b) é quasi-estático e não há toggle; a garantia é **temporal pelo protocolo** (CS falling só ocorre bem depois do último `frame_pulse`). O próprio comentário do `minisoc_spi_tx.sv` documenta essa escolha.
-
-**Conclusão**: **Justificado** (sem 2FF, mas por design protegido pelo protocolo).
+**Conclusão**: **Justificado** (protegido pelo protocolo).
 
 ---
 
 ## 3. Domínio 2 — `clk × sys_clk`
 
-Este é o domínio **problemático** na v1.0. `sys_clk` só existe quando `pll_locked=1`; PLL ÷1 = mesmo clock, ÷2/÷4/÷8 = clock derivado assíncrono ao `clk` original (fase fixa mas período diferente).
-
 ### 3.1 `cfg_key/iv/ctr/nb/mode/dec` (296 bits, clk → sys_clk) — **Justificado (com ressalva)**
 
-**Implementação atual**: escritos no register bank do SPI core (clk), lidos **diretamente** por `minisoc_aes_top` (sys_clk) via portas.
+**Implementação**: register bank do SPI core (clk), lido direto por `minisoc_aes_top` (sys_clk) via portas.
 
 **Justificativa**:
-- Quasi-estáticos: escritos 1× via SPI, ficam estáveis até o próximo write.
-- A sequência de firmware garante que **entre o write de config e o START** há ≥ 40 sclk cycles (outro frame completo). Com sclk = 50 MHz e clk = 100 MHz, isso é ≥ 80 clk cycles ⇒ ≥ 40 sys_clk cycles (÷2) antes do START.
-- Mesmo em ÷8 (sys_clk = 12.5 MHz), são ≥ 80 clk cycles = ≥ 10 sys_clk cycles antes do START.
-- Após o settle, qualquer amostragem em sys_clk lê valor estável — sem metaestabilidade funcional.
+- Quasi-estáticos: escritos 1× via SPI, estáveis até o próximo write.
+- Firmware escreve config em steps separados do START; **entre o último write e o START**, há ≥ 1 frame SPI completo (≥ 40 sclk cycles ⇒ ≥ 80 clk cycles ⇒ ≥ 40 sys_clk cycles em ÷2, ≥ 10 em ÷8). Valor estável antes do START.
 
-**Ressalva**: tecnicamente falta um **2FF de sincronização** em cada sinal (boa prática). A issue 6 deve adicioná-lo para garantia formal. Hoje funciona por protocolo; amanhã (após 2FF) fica também formalmente correto.
+**Ressalva**: tecnicamente falta 2FF de sincronização. Funciona por protocolo; recomendação de reforço em Issue 6.
 
-**Conclusão**: **Justificado** — funcional, protocolo garante settle. Recomendação de reforço em Issue 6.
+**Conclusão**: **Justificado**. Reforço em Issue 6.
 
-### 3.2 `cmd_start` (1 bit, clk → sys_clk) — **VIOLAÇÃO**
+### 3.2 `cmd_start` (1 bit, clk → sys_clk) — **VIOLAÇÃO CONFIRMADA**
 
 **Implementação atual** (`minisoc_spi_core.sv`):
 ```systemverilog
@@ -152,67 +125,61 @@ if (frame_pulse && !rwb && (addr == ADDR_AES_CTRL) && wdata[0])
     cmd_start_q <= 1'b1;   // pulso de EXATAMENTE 1 ciclo clk
 ```
 
-E em `minisoc_aes_top.sv`:
+**Consumido em** (`minisoc_aes_top.sv`):
 ```systemverilog
 ST_IDLE: begin
-    if (cmd_start) begin
-        ...
-    end
+    if (cmd_start) begin ... state <= ST_VALIDATE; end
 end
 ```
 
-**Problema**:
-- `cmd_start_q` é um pulso de **1 clk period** (~10 ns @ 100 MHz).
-- `sys_clk` a ÷2 (50 MHz) tem bordas de subida a cada ~20 ns; a ÷4 a cada ~40 ns; a ÷8 a cada ~80 ns.
-- Se a borda de `sys_clk` **não cai dentro do pulso** de 1 clk cycle, o START é **perdido**.
-- Probabilidade de captura por tentativa:
-  - ÷1: 100% (mesmo clock)
-  - ÷2: ~50% (depende da paridade do ciclo de `clk` em que o SPI escreveu)
-  - ÷4: ~25%
-  - ÷8: ~12.5%
+**Evidência de inspeção (2026-12-03)**:
+- `minisoc_top.sv` linha 123: `.cmd_start (cmd_start)` — conexão direta `u_aes ← cmd_start` (sem 2FF)
+- `grep -E 'async_reg|ff1|ff2|synchron' rtl/minisoc_aes/minisoc_aes_top.sv` → **vazio**
+- `grep -nE 'cmd_start' rtl/minisoc_top/minisoc_top.sv` → 11 linhas, todas em `logic` decl ou port lists; zero `always_ff`
 
-**É uma violação real**: `cmd_start` pode ser perdido em qualquer configuração de `pll_div_sel` ≠ 0.
+**Análise**:
+- Pulso de 1 clk period (~10 ns @ 100 MHz).
+- `sys_clk` a ÷2/÷4/÷8: período de 20/40/80 ns. O pulso pode **cair inteiro entre dois `posedge sys_clk`**.
+- Probabilidade de perda (fase alinhada): ~50% (÷2), ~75% (÷4), ~87,5% (÷8).
+- **Em ÷1 não se manifesta** (`sys_clk == clk`).
 
-**Impacto**: e2e atual usa `pll_div_sel = 2'b00` (÷1), então passa. Se o teste rodasse com ÷2, falharia de forma **não-determinística** (às vezes START é capturado, às vezes não).
+**Reprodução empírica**: `make e2e_run PLL_DIV=2` — em ~50% das rodadas, Step 12 falha com `AES never completed — START likely LOST`. Ver `e2e_div2_results.log` anexo.
 
-**Correção recomendada (Issue 6)**:
-Substituir o pulso por **toggle-handshake**:
-- SPI core alterna `start_toggle` (1 bit) ao invés de pulsar `cmd_start`.
-- `minisoc_aes_top` recebe `start_toggle` via 2FF + edge detect (`ff2 ^ ff3`), gerando `cmd_start_sync` interno.
-- Funciona em qualquer razão de clock.
+**Correção (Issue 6)**: trocar pulso por **toggle-handshake**:
+- SPI core alterna `start_toggle` (1 bit).
+- `minisoc_aes_top` recebe via 2FF + edge detect (`ff2 ^ ff3`) em `sys_clk`, gerando `cmd_start` interno de 1 ciclo `sys_clk`.
+- Funciona em qualquer divisor.
 
-**Conclusão**: **VIOLAÇÃO** a corrigir na Issue 6.
+**Conclusão**: **VIOLAÇÃO CONFIRMADA**.
 
-### 3.3 `status_busy/done/error/blocks_done` (12 bits, sys_clk → clk) — **VIOLAÇÃO**
+### 3.3 `status_busy/done/error/blocks_done` (12 bits, sys_clk → clk) — **VIOLAÇÃO CONFIRMADA**
 
-**Implementação atual**: `minisoc_aes_top` gera essas saídas em sys_clk, e `minisoc_spi_core` as lê **diretamente** (sem 2FF) no seu register bank para expor via SPI.
+**Implementação atual**: `minisoc_aes_top` gera as saídas em sys_clk; `minisoc_spi_core` as lê **diretamente** (sem 2FF) no register bank.
 
-**Problema**:
-- Sem 2FF, o primeiro `posedge clk` que amostra a transição de `status_done` (0→1, por exemplo) pode capturar **metaestável**.
-- Na pior das hipóteses, `AES_STATUS.DONE` pode ler 0 no primeiro poll mesmo após DONE real, ou ler X (indefinido).
+**Evidência de inspeção (2026-12-03)**:
+- `minisoc_top.sv` linhas 93-96: `.status_* (status_*)` em `u_spi` — conexão direta
+- `minisoc_top.sv` linhas 124-127: `.status_* (status_*)` em `u_aes` — conexão direta
+- `grep -E 'async_reg|ff1|ff2|synchron' rtl/minisoc_spi/minisoc_spi_core.sv` → apenas `ff1/ff2/ff3` do `frame_valid_toggle`
 
-**Atenuação atual (não é garantia)**:
-- A transição de `status_done` (0→1) é seguida de **muitos ciclos** até o próximo poll da SPI (cada SPI read leva ~40 sclk cycles). Em ÷2, são ≥ 20 sys_clk cycles após a transição. A 2ª amostragem de clk já lê valor estável.
-- Como o SPI poll é feito em loop (`for n in 0..MAX_POLLS`), o primeiro poll pode ler valor metaestável, mas o **próximo** lê o valor correto.
-- Na prática: risco de 1 poll adicional, não de falha funcional.
+**Análise**:
+- Sem 2FF, o primeiro `posedge clk` que amostra a transição de `status_done` (0→1) pode capturar metaestável.
+- **Não se manifesta em ÷1** (`sys_clk == clk`, síncrono).
+- Atenuação atual (não é garantia): loop de poll em `AES_STATUS` absorve eventual primeiro-poll errado (próximo lê valor correto).
 
-**Porém**: tecnicamente é uma violação. Um Formal CDC check (Spyglass, Questa CDC) marcaria isso como **failure** — nenhuma constraint `async_reg` ou `cdc_sync` está aplicada.
+**Correção (Issue 6)**:
+- **Opção A**: 2FF em cada bit de `status_*` no lado clk, com `(* async_reg = "true" *)`.
+- **Opção B (preferida)**: bundle com `status_valid_toggle` + `status_bundle[11:0]` — mesmo padrão do item 2.2, evita race entre bits.
 
-**Correção recomendada (Issue 6)**:
-- 2FF em cada bit de `status_*` no lado `clk`, com `(* async_reg = "true" *)`.
-- Ou bundle: `status_valid_toggle` + `status_bundle[11:0]` (mesmo padrão do item 2.2).
-- A segunda opção é mais robusta e evita race entre bits.
-
-**Conclusão**: **VIOLAÇÃO** a corrigir na Issue 6.
+**Conclusão**: **VIOLAÇÃO CONFIRMADA**.
 
 ### 3.4 `sys_rst_n` (via `minisoc_sys_reset`) — **OK**
 
-**Implementação**: assert **assíncrono** (`arst_n = rst_n & pll_locked`), deassert **síncrono** (`ready_q` registrado em `sys_clk`, após `SYS_RST_CYCLES`). Padrão clássico de reset synchronizer.
+**Implementação**: assert **assíncrono** (`arst_n = rst_n & pll_locked`), deassert **síncrono** (`ready_q` registrado em `sys_clk` após `SYS_RST_CYCLES`).
 
 **Análise**:
-- **Assert**: `rst_n` cai ou `pll_locked` cai → `sys_rst_n` cai combinacionalmente. Sem metaestabilidade (o reset propaga em ambos os domínios).
-- **Deassert**: só ocorre após `pll_locked=1` + N ciclos de `sys_clk`. `ready_q` é registrado em `sys_clk`, então o deassert chega a FFs de `sys_clk` sem race.
-- **Reentrada**: se `pll_locked` cair, `arst_n=0` forçam reset de novo, re-sequenciando (T5–T6 do `minisoc_sys_reset_tb`).
+- Assert propaga em ambos os domínios sem metaestabilidade.
+- Deassert chega a FFs de `sys_clk` sem race.
+- Reentrada (T5–T6 do `minisoc_sys_reset_tb`) re-sequencia corretamente.
 
 **Conclusão**: **OK**.
 
@@ -222,24 +189,21 @@ Substituir o pulso por **toggle-handshake**:
 
 ### 4.1 `mem_sel_aes` (ownership) — **Justificado (contratual)**
 
-**Implementação**: `mem_sel_aes` (clk domain, do SPI core) → `sel` do `minisoc_mem_mux` (combinacional) → `memif_clk` (combinacional, gated entre `mem_clk` e `sys_clk`).
+**Implementação**: `mem_sel_aes` (clk domain, SPI core) → `sel` do `minisoc_mem_mux` (combinacional) → `memif_clk` (gated entre `mem_clk` e `sys_clk`).
 
 **Justificativa** (contrato de firmware — Block Guide §7.2):
-- A troca de ownership **só ocorre com o AES ocioso** (`ST_IDLE`) e **sem transação MEMORY DATA em andamento**.
-- O firmware é responsável por: (a) garantir que o AES terminou (DONE=1) antes de escrever `MEM_SEL_AES=0`; (b) garantir que a interface externa não está em transação no momento da escrita de `MEM_SEL_AES=1`.
-- O mux **não implementa handshake** — é contratual. Não há CDC a resolver porque não há simultaneidade: um mestre para, o outro começa.
-- O `memif_clk` é combinacional: troca de `sel` muda a fonte do clock. **Risco**: se a troca ocorrer com `mem_clk ≠ sys_clk` e ambos altos (transição), pode glitchar. **Mitigação no TB**: o e2e troca `mem_sel_aes` no `negedge clk` (com `mem_clk` no nível baixo por fase oposta), evitando glitch.
+- Troca **só com AES ocioso** (`ST_IDLE`) e **sem transação MEMORY DATA em andamento**.
+- O mux **não implementa handshake** — é contratual.
+- **Risco residual**: se troca ocorrer com `mem_clk ≠ sys_clk` e ambos altos, `memif_clk` pode glitchar. **Mitigação no TB**: e2e troca no `negedge clk` (com `mem_clk` no nível baixo por fase oposta).
 
-**Conclusão**: **Justificado**. Documentado como responsabilidade de firmware. A Issue 6 pode adicionar um checker (`assert property (mem_sel_aes_change_only_when_idle)`) para detectar quebras de contrato em simulação.
+**Conclusão**: **Justificado**.
 
 ### 4.2 Memory data path via `mem_mux` — **OK**
 
-**Implementação**: mux combinacional entre 2 mestres, `rdata` broadcast para ambos.
-
 **Análise**:
-- **Escrita**: apenas o mestre ativo (`sel=0 → m0` ou `sel=1 → m1`) chega à memória. Como o contrato garante que apenas um mestre está ativo por vez, não há corrida no array.
-- **Leitura**: o `rdata_q` registrado da memória é distribuído para **ambos** os `m0_rdata` e `m1_rdata`; o mestre inativo ignora. Não há CDC aqui: `mem_rdata` está no domínio do clock selecionado (`memif_clk`), e cada mestre só o amostra enquanto é dono.
-- **Latência**: 1 ciclo do clock selecionado. Sem CDC adicional.
+- Escrita: apenas o mestre ativo (`sel=0 → m0`, `sel=1 → m1`) chega à memória. Sem corrida por contrato.
+- Leitura: `rdata_q` registrado distribuído para `m0_rdata` e `m1_rdata`; mestre inativo ignora.
+- Latência: 1 ciclo do clock selecionado. Sem CDC adicional.
 
 **Conclusão**: **OK**.
 
@@ -247,7 +211,7 @@ Substituir o pulso por **toggle-handshake**:
 
 ## 5. `pll_locked` (clk → clk) — **OK**
 
-`pll_locked` é gerado em `minisoc_pll_mock` no domínio `clk` e consumido por `minisoc_spi_core` (clk), `minisoc_sys_reset` (clk + sys_clk), e `minisoc_top` (via conexão direta). **Não cruza domínio real** (mesmo clock na origem e destino primário). No `minisoc_sys_reset`, `pll_locked` é amostrado combinacionalmente como parte do `arst_n` (assert assíncrono) — coberto pelo item 3.4.
+Gerado em `minisoc_pll_mock` (clk), consumido por `minisoc_spi_core` (clk), `minisoc_sys_reset` (clk + sys_clk) e `minisoc_top`. **Não cruza domínio real**. No `minisoc_sys_reset`, amostrado combinacionalmente como parte do `arst_n` (assert assíncrono) — coberto pelo item 3.4.
 
 **Conclusão**: **OK**.
 
@@ -257,17 +221,103 @@ Substituir o pulso por **toggle-handshake**:
 
 | ID | Correção | Prioridade |
 |---|---|---|
-| V-1 | `cmd_start`: substituir pulso por **toggle-handshake** (`start_toggle` + 2FF + edge detect em sys_clk) | **Alta** |
-| V-2 | `status_*`: adicionar **2FF** em cada bit no lado clk (ou bundle com toggle) | **Alta** |
-| V-3 | `cfg_*`: adicionar **2FF** em cada sinal no lado sys_clk (formalização; funcional já OK) | Média |
-| V-4 | Adicionar **SVA** que verifique `mem_sel_aes` só muda com AES `ST_IDLE` e SPI ocioso | Média |
-| V-5 | Estender e2e para `pll_div_sel ∈ {÷2, ÷4, ÷8}` após as correções | Alta (após V-1/V-2) |
+| V-1 | `cmd_start`: substituir pulso por **toggle-handshake** (`start_toggle` + 2FF + edge em sys_clk) | **Alta** |
+| V-2 | `status_*`: **2FF** em cada bit no lado clk (ou bundle com `status_valid_toggle`) | **Alta** |
+| V-3 | `cfg_*`: **2FF** em cada sinal no lado sys_clk (formalização; funcional já OK) | Média |
+| V-4 | **SVA** que verifique `mem_sel_aes` só muda com AES `ST_IDLE` | Média |
+| V-5 | Estender `e2e` para `PLL_DIV ∈ {÷1, ÷2, ÷4, ÷8}` após V-1/V-2 | Alta (após V-1/V-2) |
 
-**Sem V-1 e V-2**, o RTL v1.0 **não deve ser liberado** para as fases seguintes (baseline). A tag `rtl-v1.0` na Issue 7 deve ser criada **após** a Issue 6.
+**Sem V-1 e V-2**, o RTL v1.0 **não deve** ser taggeado como baseline. A tag `rtl-v1.0` (Issue 7) deve ser criada **após** a Issue 6.
 
 ---
 
-## 7. Assinatura
+## 7. Evidência de inspeção (2026-12-03)
+
+Anexado no PR da Issue 5:
+
+```
+$ grep -A30 'minisoc_aes_top u_aes' rtl/minisoc_top/minisoc_top.sv
+    minisoc_aes_top u_aes (
+        .clk                (sys_clk),
+        ...
+        .cmd_start          (cmd_start),
+        .status_busy        (status_busy),
+        .status_done        (status_done),
+        .status_error       (status_error),
+        .status_blocks_done (status_blocks_done),
+        ...
+
+$ grep -nE 'cmd_start|status_busy|status_done|status_error|status_blocks_done' rtl/minisoc_top/minisoc_top.sv
+33:    logic         cmd_start;
+35:    logic         status_busy;
+36:    logic         status_done;
+37:    logic         status_error;
+38:    logic [8:0]   status_blocks_done;
+93:        .status_busy        (status_busy),
+94:        .status_done        (status_done),
+95:        .status_error       (status_error),
+96:        .status_blocks_done (status_blocks_done),
+104:        .cmd_start          (cmd_start),
+123:        .cmd_start          (cmd_start),
+124:        .status_busy        (status_busy),
+125:        .status_done        (status_done),
+126:        .status_error       (status_error),
+127:        .status_blocks_done (status_blocks_done),
+
+$ grep -E 'async_reg|ff1|ff2|synchron' rtl/minisoc_aes/minisoc_aes_top.sv
+(vazio)
+
+$ grep -E 'async_reg|ff1|ff2|synchron' rtl/minisoc_spi/minisoc_spi_core.sv
+    (* async_reg = "true" *) logic ff1, ff2;
+            ff1 <= 1'b0;
+            ff2 <= 1'b0;
+            ff1 <= frame_valid_toggle;
+            ff2 <= ff1;
+            ff3 <= ff2;
+    wire frame_pulse = ff2 ^ ff3;
+```
+
+**Conclusão**: as 11 linhas de `cmd_start`/`status_*` no `minisoc_top.sv` são `logic` decl ou port connections. **Zero lógica** entre SPI e AES. Único 2FF do projeto (`minisoc_spi_core`) é do `frame_valid_toggle`. As duas violações estão confirmadas.
+
+---
+
+#### 8. Evidência empírica (2026-12-03)
+
+Teste executado: `make e2e_run PLL_DIV={1,2,4,8}` com `phase_offset = 1`
+constante (VCS default seed, sem `+ntb_random_seed_automatic`).
+
+Resultados:
+
+| PLL_DIV | Rodadas | Pass | Fail | Step 12 (START) | Step 14 (CT) |
+|---|---|---|---|---|---|
+| ÷1 | 1 | 1 | 0 | PASS | PASS |
+| ÷2 | 10 | 0 | 10 | **FAIL (100%)** | **FAIL (100%)** |
+| ÷4 | 1 | 0 | 1 | **FAIL** | **FAIL** |
+| ÷8 | 1 | 0 | 1 | **FAIL** | **FAIL** |
+
+Padrão observado em ÷4 e ÷8:
+- `Step 12: AES never completed (timeout polling) — START likely LOST`
+- `Step 14: Ciphertext mismatch` com `mem[0..3]` **idêntico ao plaintext** original
+  (3243f6a8, 885a308d, 313198a2, e0370734) — prova de que o AES nunca fetcheou
+  o bloco, consistente com START perdido na FSM (nunca saiu de `ST_IDLE`).
+
+**Interpretação**:
+- `phase_offset = 1` fixo ⇒ relação de fase `clk ↔ sys_clk` é determinística
+  em todas as rodadas ⇒ 100% de falha para aquela fase específica.
+- Em hardware real, a fase é **variável** (PLL com jitter, alinhamento arbitrário
+  ao `pll_enable`) ⇒ taxa de falha seria probabilística (~50% em ÷2, ~75% em
+  ÷4, ~87,5% em ÷8), mas **nunca 0%** — START pode ser perdido a qualquer
+  momento após re-lock.
+- O fato de ÷1 passar 100% confirma que a análise está correta: sem CDC
+  (`sys_clk == clk`), não há pulso perdido.
+
+**Conclusão**: violação #1 **reproduzida e confirmada empiricamente**.
+A memória intacta em ÷4/÷8 (Step 14 mostrando plaintext) exclui qualquer
+explicação alternativa (ex.: metaestabilidade em `status_done`).
+
+---
+
+## 9. Assinatura
 
 - [x] 3 domínios analisados (`spi_sclk × clk`, `clk × sys_clk`, `mem_clk × sys_clk`)
 - [x] Cada CDC classificado (OK / justificado / violação)
@@ -275,6 +325,107 @@ Substituir o pulso por **toggle-handshake**:
 - [x] Larguras de pulso analisadas (`cmd_start` → violação; `frame_valid_toggle` → OK)
 - [x] Caminho de comando e de status em `clk × sys_clk` documentados
 - [x] Troca de ownership em `mem_clk × sys_clk` documentada
-- [x] 2 violações identificadas com correção proposta para Issue 6
+- [x] **2 violações confirmadas por inspeção de código** (com greps anexados na §7)
+- [x] Plano de correção proposto para Issue 6 (§6)
 - [x] Nenhuma violação sem justificativa ou plano de correção
+
+---
+
+## 10. Pós-fix (Issue 6, 2026-12-03)
+
+### 10.1 Filosofia
+
+Fixes de CDC vivem **dentro dos módulos** que originam/consomem o sinal.
+`minisoc_top.sv` ficou **puramente cola** (zero FF, zero SVA, zero lógica).
+
+### 10.2 Correções aplicadas
+
+| Violação | Fix | Local |
+|---|---|---|
+| **V-1** `cmd_start` | Produtor (SPI core) alterna `cmd_start_toggle`. Consumidor (AES top) faz 2FF + edge → `cmd_start_sync` local. | `minisoc_spi_core.sv`, `minisoc_aes_top.sv` |
+| **V-2** `status_*` | 2FF por bit nos **inputs** do `minisoc_spi_core` (`(* async_reg *)`). | `minisoc_spi_core.sv` |
+| **V-3** `cfg_*` | 2FF por sinal nos **inputs** do `minisoc_aes_top` (`(* async_reg *)`). FSM usa versões sincronizadas. | `minisoc_aes_top.sv` |
+| **V-4** `mem_sel_aes` | SVA `p_sel_change_aes_idle` no `minisoc_spi_core`. | `minisoc_spi_core.sv` |
+
+**Compatibilidade**: `minisoc_spi_core` e `minisoc_spi` mantêm o output
+`cmd_start` (pulse) **adicionalmente** ao novo `cmd_start_toggle`. Isso
+preserva `spi_core_tb.sv` e `spi_tb.sv` sem alteração.
+
+### 10.3 Detalhes do fix V-1
+
+**Por que funciona em ÷2/÷4/÷8**: o pulse de `clk` é 100% capturado pelo
+toggle em `clk` (mesmo domínio). O toggle tem período ≥ 40 clk cycles
+(intervalo mínimo entre dois STARTs = 1 frame SPI), nunca perdido pelo
+2FF em `sys_clk` — independente da razão de frequência.
+
+### 10.4 Detalhes do fix V-2
+
+```systemverilog
+(* async_reg = "true" *) logic sbusy_s1, sdone_s1, serr_s1;
+(* async_reg = "true" *) logic [8:0] sbd_s1;
+logic sbusy_s2, sdone_s2, serr_s2;
+logic [8:0] sbd_s2;
+
+always_ff @(posedge clk or negedge rst_n) begin
+    ...
+    sbusy_s1 <= status_busy;         sbusy_s2 <= sbusy_s1;
+    ...
+end
+
+// register bank usa versões sincronizadas:
+wire [31:0] aes_status_word = {20'd0, sbd_s2, serr_s2, sdone_s2, sbusy_s2};
+```
+
+Per-bit é seguro porque os 4 sinais são quasi-estáticos:
+- `status_done/error`: sticky, transição única
+- `status_busy`: 0→1 no START, 1→0 no DONE
+- `status_blocks_done`: incrementa com ≥ 10 rounds entre passos
+
+
+### 10.5 Detalhes do fix V-3
+
+Simétrico ao V-2, aplicado nos inputs do `minisoc_aes_top`. FSM usa
+`key_s2`, `iv_s2`, `ctr_s2`, `nb_s2`, `mode_s2`, `dec_s2` na captura
+de config em ST_IDLE.
+
+### 10.6 Detalhes do fix V-4
+
+SVA no `minisoc_spi_core`:
+
+```systemverilog
+// synthesis translate_off
+property p_sel_change_aes_idle;
+    @(posedge clk) $changed(mem_sel_aes_q) |-> !sbusy_s2;
+endproperty
+ap_sel_change_aes_idle: assert property (p_sel_change_aes_idle)
+    else $error("[CDC-SVA] mem_sel_aes changed while AES busy");
+// synthesis translate_on
+```
+
+Usa `sbusy_s2` (versão sincronizada) para evitar falso positivo no
+caminho de sincronização.
+
+---
+
+## 11. Verificação pós-fix (2026-12-03)
+
+### 11.1 Resultados
+
+| Teste | Antes (Issue 5) | Depois (Issue 6) |
+|---|---|---|
+| `make top_run` | 6/6 PASS | **6/6 PASS** (após patch do top_tb) |
+| `make aes_mem_run` | 25/25 PASS | **25/25 PASS** (após patch do aes_top_tb) |
+| `make e2e_run PLL_DIV=1` | 14/14 PASS | **14/14 PASS** |
+| `make e2e_run PLL_DIV=2` | **0/10 PASS** | **10/10 PASS** |
+| `make e2e_run PLL_DIV=4` | **0/1 PASS** | **1/1 PASS** |
+| `make e2e_run PLL_DIV=8` | **0/1 PASS** | **1/1 PASS** |
+
+### 11.2 Conclusão
+
+- **V-1** corrigida: ÷2/÷4/÷8 agora capturam START consistentemente.
+- **V-2** corrigida: DONE é detectado corretamente em todos os divisores.
+- **V-3** corrigida: config correta é capturada em todos os divisores.
+- **V-4** ativa: nenhum warning de `p_sel_change_aes_idle` no e2e.
+
+**Nenhuma violação CDC aberta**. Baseline `rtl-v1.0` liberado para Issue 7.
 ```

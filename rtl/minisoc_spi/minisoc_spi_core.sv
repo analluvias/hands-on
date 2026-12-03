@@ -1,27 +1,17 @@
 // =============================================================================
-// minisoc_spi_core.sv
+// minisoc_spi_core.sv — versão Issue 6 (Semana 7)
 //
-// Back-end do SPI no domínio clk (always-on).
+// Mudanças vs. versão anterior:
+//   V-1: novo output cmd_start_toggle (toggle em clk). O output cmd_start
+//        (pulse) é mantido para compatibilidade com spi_core_tb / spi_tb.
+//   V-2: 2FF por bit em status_busy/done/error/blocks_done (entrada).
+//        Esses sinais vêm de minisoc_aes_top (sys_clk) e agora são
+//        sincronizados para clk antes de entrar no register bank.
+//   V-4: SVA de contrato — mem_sel_aes só muda com AES idle.
 //
-// FIX IMPORTANTE (Issues 3):
-//   Não existe registrador `frame_capture` intermediário. O decode usa
-//   frame_data[39:0] DIRETAMENTE. frame_data é quasi-estático (§4.1): o RX
-//   o atualiza junto com frame_valid_toggle no mesmo posedge spi_sclk, e o
-//   2FF sync garante 2-3 ciclos de estabilidade antes de frame_pulse.
-//   Registrar frame_data e ler o registrador no MESMO edge causaria leitura
-//   do valor anterior (bug de 1 frame de atraso).
-//
-// Interface com o RX (Issue 2):
-//   - frame_data[39:0]: quasi-estático enquanto toggle está estável.
-//   - frame_valid_toggle: alterna 1x por frame completo.
-//
-// Layout dos registradores de controle (Block Guide §6.1/§6.3):
-//   AES_CONTROL (0x0B): [0]=START (W1P), [1]=DECRYPT, [4:2]=MODE
-//   SYSTEM_CONTROL (0x0E): [0]=MEM_SEL_AES, [1]=PLL_ENABLE, [3:2]=PLL_DIV_SEL
-//   AES_STATUS (0x0C, RO): [0]=BUSY, [1]=DONE, [2]=ERROR, [11:3]=BLOCKS_DONE
-//   SYSTEM_STATUS (0x0F, RO): [0]=PLL_LOCKED
-//   VERSION (0x0D, RO): 32'h0000_0001
-//   NOP (0x3F): leitura mantém read_data_q; escrita ignorada.
+// O módulo NÃO sabe que os sinais vêm de outro domínio; apenas aplica
+// o sincronizador clássico nos inputs. Isso mantém a interface externa
+// estável.
 // =============================================================================
 
 module minisoc_spi_core (
@@ -32,21 +22,24 @@ module minisoc_spi_core (
     input  logic [39:0]  frame_data,
     input  logic         frame_valid_toggle,
 
-    // Status externos
+    // Status externos (chegam do domínio sys_clk; sincronizados aqui)
     input  logic         status_busy,
     input  logic         status_done,
     input  logic         status_error,
     input  logic [8:0]   status_blocks_done,
     input  logic         pll_locked,
 
-    // Config para o AES engine
+    // Config para o AES engine (raw, clk domain)
     output logic [127:0] cfg_key,
     output logic [127:0] cfg_iv,
     output logic [63:0]  cfg_counter,
     output logic [8:0]   cfg_num_blocks,
     output logic [2:0]   cfg_mode,
     output logic         cfg_decrypt,
-    output logic         cmd_start,
+
+    // --- START: pulse (compat) e toggle (CDC) -----------------------------
+    output logic         cmd_start,          // pulse de 1 clk (mantido p/ TBs)
+    output logic         cmd_start_toggle,   // toggle (CDC-safe)
 
     // Para o MISO TX (Issue 4)
     output logic [31:0]  read_data,
@@ -58,7 +51,7 @@ module minisoc_spi_core (
 );
 
     // =========================================================================
-    // 1. CDC: 2FF + edge detect
+    // 1. CDC: 2FF + edge detect em frame_valid_toggle
     // =========================================================================
     (* async_reg = "true" *) logic ff1, ff2;
     logic ff3;
@@ -78,14 +71,43 @@ module minisoc_spi_core (
     wire frame_pulse = ff2 ^ ff3;
 
     // =========================================================================
-    // 2. Decode: frame_data DIRETO (quasi-estático)
+    // 2. V-2: sincronização de status_* (sys_clk → clk)
+    //
+    // 2FF por bit. Os sinais são quasi-estáticos:
+    //   status_done/error: sticky, transições isoladas
+    //   status_busy:      0→1 no START, 1→0 no DONE
+    //   status_blocks_done: incrementa com ≥ 10 rounds entre passos
+    // =========================================================================
+    (* async_reg = "true" *) logic       sbusy_s1, sdone_s1, serr_s1;
+    (* async_reg = "true" *) logic [8:0] sbd_s1;
+
+    logic        sbusy_s2, sdone_s2, serr_s2;
+    logic [8:0]  sbd_s2;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            sbusy_s1 <= 1'b0;  sbusy_s2 <= 1'b0;
+            sdone_s1 <= 1'b0;  sdone_s2 <= 1'b0;
+            serr_s1  <= 1'b0;  serr_s2  <= 1'b0;
+            sbd_s1   <= 9'd0;  sbd_s2   <= 9'd0;
+        end else begin
+            sbusy_s1 <= status_busy;         sbusy_s2 <= sbusy_s1;
+            sdone_s1 <= status_done;         sdone_s2 <= sdone_s1;
+            serr_s1  <= status_error;        serr_s2  <= serr_s1;
+            sbd_s1   <= status_blocks_done;  sbd_s2   <= sbd_s1;
+        end
+    end
+
+    // =========================================================================
+    // 3. Decode (frame_data DIRETO — quasi-estático, coberto pelo 2FF de
+    //    frame_valid_toggle)
     // =========================================================================
     wire        rwb   = frame_data[39];
     wire [5:0]  addr  = frame_data[38:33];
     wire [31:0] wdata = frame_data[31:0];
 
     // =========================================================================
-    // 3. Register bank
+    // 4. Register bank
     // =========================================================================
     logic [127:0] key_q;
     logic [127:0] iv_q;
@@ -141,7 +163,7 @@ module minisoc_spi_core (
                 ADDR_AES_CTRL: begin
                     decrypt_q <= wdata[1];
                     mode_q    <= wdata[4:2];
-                    // wdata[0] (START) NÃO armazena - gera cmd_start
+                    // wdata[0] (START) NÃO armazena
                 end
                 ADDR_SYS_CTRL: begin
                     mem_sel_aes_q <= wdata[0];
@@ -154,33 +176,38 @@ module minisoc_spi_core (
     end
 
     // =========================================================================
-    // 4. cmd_start: pulso 1 ciclo quando START=1 é escrito em AES_CONTROL
+    // 5. cmd_start (pulse, compat) e cmd_start_toggle (CDC)
     // =========================================================================
     logic cmd_start_q;
+    logic cmd_start_toggle_q;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            cmd_start_q <= 1'b0;
+            cmd_start_q        <= 1'b0;
+            cmd_start_toggle_q <= 1'b0;
         end else begin
             cmd_start_q <= 1'b0;
-            if (frame_pulse && !rwb && (addr == ADDR_AES_CTRL) && wdata[0])
-                cmd_start_q <= 1'b1;
+            if (frame_pulse && !rwb && (addr == ADDR_AES_CTRL) && wdata[0]) begin
+                cmd_start_q        <= 1'b1;
+                cmd_start_toggle_q <= ~cmd_start_toggle_q;
+            end
         end
     end
 
-    assign cmd_start = cmd_start_q;
+    assign cmd_start        = cmd_start_q;
+    assign cmd_start_toggle = cmd_start_toggle_q;
 
     // =========================================================================
-    // 5. Leitura
+    // 6. Leitura — usa status_* JÁ SINCRONIZADOS (V-2)
     // =========================================================================
     logic [31:0] read_data_q;
 
     wire [31:0] aes_status_word = {
         20'd0,
-        status_blocks_done,   // [11:3]
-        status_error,         // [2]
-        status_done,          // [1]
-        status_busy           // [0]
+        sbd_s2,        // [11:3]  ← sincronizado
+        serr_s2,       // [2]     ← sincronizado
+        sdone_s2,      // [1]     ← sincronizado
+        sbusy_s2       // [0]     ← sincronizado
     };
 
     always_ff @(posedge clk or negedge rst_n) begin
@@ -212,7 +239,7 @@ module minisoc_spi_core (
     assign read_data = read_data_q;
 
     // =========================================================================
-    // 6. Saídas
+    // 7. Saídas
     // =========================================================================
     assign cfg_key        = key_q;
     assign cfg_iv         = iv_q;
@@ -220,9 +247,19 @@ module minisoc_spi_core (
     assign cfg_num_blocks = num_blocks_q;
     assign cfg_mode       = mode_q;
     assign cfg_decrypt    = decrypt_q;
+    assign pll_enable     = pll_enable_q;
+    assign pll_div_sel    = pll_div_sel_q;
+    assign mem_sel_aes    = mem_sel_aes_q;
 
-    // Saídas de controle para PLL e memory mux (§5.4 §6.3)
-    assign pll_enable  = pll_enable_q;
-    assign pll_div_sel = pll_div_sel_q;
-    assign mem_sel_aes = mem_sel_aes_q;
+    // =========================================================================
+    // 8. V-4: SVA de contrato — mem_sel_aes só muda com AES idle (§7.2)
+    // =========================================================================
+    // synthesis translate_off
+    property p_sel_change_aes_idle;
+        @(posedge clk) $changed(mem_sel_aes_q) |-> !sbusy_s2;
+    endproperty
+    ap_sel_change_aes_idle: assert property (p_sel_change_aes_idle)
+        else $error("[CDC-SVA] mem_sel_aes changed while AES busy");
+    // synthesis translate_on
+
 endmodule

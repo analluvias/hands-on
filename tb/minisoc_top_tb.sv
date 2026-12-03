@@ -69,7 +69,7 @@ module minisoc_top_tb;
         if ($isunknown(u_dut.status_done))        begin $error("[%s] status_done X", phase); errors++; end
         if ($isunknown(u_dut.status_error))       begin $error("[%s] status_error X", phase); errors++; end
         if ($isunknown(u_dut.status_blocks_done)) begin $error("[%s] status_blocks_done X", phase); errors++; end
-        if ($isunknown(u_dut.cmd_start))          begin $error("[%s] cmd_start X", phase); errors++; end
+        if ($isunknown(u_dut.cmd_start_toggle))   begin $error("[%s] cmd_start_toggle X", phase);   errors++; end
         if ($isunknown(u_dut.cfg_mode))           begin $error("[%s] cfg_mode X", phase); errors++; end
         if ($isunknown(u_dut.cfg_decrypt))        begin $error("[%s] cfg_decrypt X", phase); errors++; end
         if ($isunknown(u_dut.cfg_num_blocks))     begin $error("[%s] cfg_num_blocks X", phase); errors++; end
@@ -87,7 +87,7 @@ module minisoc_top_tb;
         if (u_dut.status_done        !== 1'b0) begin $error("status_done=%b, expected 0",         u_dut.status_done);        errors++; end
         if (u_dut.status_error       !== 1'b0) begin $error("status_error=%b, expected 0",        u_dut.status_error);       errors++; end
         if (u_dut.status_blocks_done !== 9'd0) begin $error("status_blocks_done=%0d, expected 0", u_dut.status_blocks_done); errors++; end
-        if (u_dut.cmd_start          !== 1'b0) begin $error("cmd_start=%b, expected 0",           u_dut.cmd_start);          errors++; end
+        if (u_dut.cmd_start_toggle   !== 1'b0) begin $error("cmd_start_toggle=%b, expected 0",    u_dut.cmd_start_toggle);   errors++; end
         if (u_dut.cfg_mode           !== 3'd0) begin $error("cfg_mode=%0d, expected 0",           u_dut.cfg_mode);           errors++; end
         if (u_dut.cfg_decrypt        !== 1'b0) begin $error("cfg_decrypt=%b, expected 0",         u_dut.cfg_decrypt);        errors++; end
         if (u_dut.cfg_num_blocks     !== 9'd0) begin $error("cfg_num_blocks=%0d, expected 0",     u_dut.cfg_num_blocks);     errors++; end
@@ -152,7 +152,7 @@ module minisoc_top_tb;
             errors++;
         end else $display("[T3] AES domain driven by sys_rst_n");
 
-        
+
         // --------------------------------------------------------------------
         // Sumário
         // --------------------------------------------------------------------
