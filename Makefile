@@ -160,6 +160,12 @@ SYS_RST_TB    = $(TB_DIR)/minisoc_sys_reset_tb.sv
 SYS_RST_TOP   = minisoc_sys_reset_tb
 # <<< ISSUE 3 -------------------------------------------------------------
 
+# >>> ISSUE 4 (Semana 7) — End-to-end §9 — variáveis --------------------
+E2E_FILES = $(TOP_FILES)
+E2E_TB    = $(TB_DIR)/minisoc_top_e2e_tb.sv
+E2E_TOP   = minisoc_top_e2e_tb
+# <<< ISSUE 4 -------------------------------------------------------------
+
 # ==========================================
 # Flags
 # ==========================================
@@ -409,6 +415,22 @@ sys_reset_run: sys_reset_compile
 	./simv_sys_reset
 # <<< ISSUE 3 -------------------------------------------------------------
 
+# >>> ISSUE 4 (Semana 7) — End-to-end §9 — alvos --------------------------
+e2e_lint:
+	@echo "=== Lint End-to-End ==="
+	vlogan $(VLOGAN_FLAGS) $(E2E_FILES)
+
+e2e_compile:
+	vlogan -full64 -sverilog -kdb -timescale=$(TIMESCALE) \
+		$(E2E_FILES) $(E2E_TB)
+	vcs $(VCS_FLAGS) -top $(E2E_TOP) -o simv_e2e \
+		$(E2E_FILES) $(E2E_TB)
+
+e2e_run: e2e_compile
+	./simv_e2e | tee e2e_run.log
+# <<< ISSUE 4 -------------------------------------------------------------
+
+
 # ==========================================
 # Clean
 # ==========================================
@@ -432,3 +454,4 @@ clean: clean_sim
         wave pll_wave clean clean_sim \
 		top_lint top_syntax top_compile top_run \
 		sys_reset_lint sys_reset_compile sys_reset_run \
+		e2e_lint e2e_compile e2e_run \
