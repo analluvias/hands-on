@@ -1,0 +1,27 @@
+=== Top-port check: rtl/minisoc_top/minisoc_top.sv ===
+--- Portas encontradas ---
+input  clk
+input  mem_clk
+input  mem_i_addr
+input  mem_i_data
+input  mem_i_wr_en
+input  rst_n
+input  spi_cs_n
+input  spi_mosi
+input  spi_sclk
+output mem_o_data
+output spi_miso
+--- Esperado (§3) ---
+input  clk
+input  mem_clk
+input  mem_i_addr
+input  mem_i_data
+input  mem_i_wr_en
+input  rst_n
+input  spi_cs_n
+input  spi_mosi
+input  spi_sclk
+output mem_o_data
+output spi_miso
+--- Diff ---
+=== OK: top-port list confere com §3 ===

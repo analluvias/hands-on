@@ -124,3 +124,14 @@ verdi_config_file
 *~
 
 .DS_Store
+
+
+
+work.lib++/
+csrc/
+tb/vectors/
+e2e_run_div*.log
+docs/release_v1.0/*.tar.gz
+simv*
+novas_dump.log
+EOF

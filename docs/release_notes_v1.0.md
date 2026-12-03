@@ -60,12 +60,12 @@ PCBC/CFB/OFB retornam ERROR se configurados (previsto para fase seguinte).
 ## Lint
 
 - Errors: 0
-- Warnings triados: ver `docs/reports/lint_triage.md`
+- Warnings triados: ver `docs/reports/w3/lint_triage.md`
 - Log: `release_lint.log`
 
 ## Top-port
 
-- 11 portas, 0 extras. Ver `docs/reports/top_port_check.md`.
+- 11 portas, 0 extras. Ver `docs/reports/w3/top_port_check.md`.
 
 ## Limitações conhecidas
 
