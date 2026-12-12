@@ -43,13 +43,13 @@ module minisoc_spi_tx (
     logic [39:0] miso_shift_reg;
     logic        cs_was_falling;   // 1 = load já foi feito neste frame
 
-    always_ff @(negedge spi_sclk or negedge spi_cs_n or posedge spi_cs_n or
-                negedge rst_n) begin
+        always_ff @(negedge spi_sclk or negedge rst_n or posedge spi_cs_n) begin
         if (!rst_n) begin
             miso_shift_reg <= 40'h0;
             cs_was_falling <= 1'b0;
         end else if (spi_cs_n) begin
             // posedge spi_cs_n (fim de frame): libera próximo load
+            // (Atua como um Set Assíncrono para a lógica abaixo)
             cs_was_falling <= 1'b0;
         end else if (!cs_was_falling) begin
             // Primeiro negedge com CS baixo = CS falling edge -> load

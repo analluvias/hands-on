@@ -3,10 +3,20 @@
 # Projeto: MiniSoC AES (Top: minisoc_top)
 # ============================================================
 
-# 1. CARREGAR CONFIGURAÇÃO
-source ./.synopsys_dc.setup
+# 1. CRIAR PASTA DE SAÍDA (Evita erro de redirect)
+if {![file exists ./syn]} {
+    file mkdir ./syn
+}
 
-# 2. LER OS ARQUIVOS RTL (Ordem de dependência: submodulos -> topo)
+# 2. CARREGAR CONFIGURAÇÃO (Agora apontando para a pasta /scripts)
+if {[file exists ./scripts/.synopsys_dc.setup]} {
+    source ./scripts/.synopsys_dc.setup
+} else {
+    puts "ERRO: ./scripts/.synopsys_dc.setup nao encontrado!"
+    puts "Certifique-se de que o arquivo esta na pasta /scripts."
+}
+
+# 3. LER OS ARQUIVOS RTL (Ordem de dependência: submodulos -> topo)
 puts "\n============================================================"
 puts "ANALISANDO RTL..."
 puts "============================================================"
@@ -35,30 +45,26 @@ analyze -format sverilog [list \
     ./rtl/minisoc_top/minisoc_top.sv \
 ]
 
-# 3. ELABORAR O DESIGN
+# 4. ELABORAR O DESIGN
 puts "\n============================================================"
 puts "ELABORANDO minisoc_top..."
 puts "============================================================"
 elaborate minisoc_top -architecture verilog -library WORK
 
-# 4. LINKAR O DESIGN
-# O link resolve as instâncias (garante que todos os módulos foram encontrados)
+# 5. LINKAR O DESIGN
 link
 
-# 5. CHECAGEM DE DESIGN
-# Verifica problemas de conectividade, múltiplos drivers, latches, etc.
+# 6. CHECAGEM DE DESIGN
 check_design > ./syn/check_design_S8-1.rpt
-puts "[Check Design] Relatório salvo em: ./syn/check_design_S8-1.rpt"
+puts "\[Check Design\] Relatorio salvo em: ./syn/check_design_S8-1.rpt"
 
-# 6. GERAR NETLIST NÃO MAPEADA (GTECH)
-# Isso é ótimo para provar que o elaborou corretamente antes de mapear para a SAED32
+# 7. GERAR NETLIST NÃO MAPEADA (GTECH)
 write_file -format sverilog -hier -out ./syn/minisoc_top_nao_mapeado.sv
-puts "[Netlist] Salvo em: ./syn/minisoc_top_nao_mapeado.sv"
+puts "\[Netlist\] Salvo em: ./syn/minisoc_top_nao_mapeado.sv"
 
 # ============================================================
 # FIM DA S8-1. 
-# O compile_ultra e read_sdc ficam para as etapas S8-2 e S8-5.
 # ============================================================
 puts "\n============================================================"
-puts "ELABORATE CONCLUÍDO COM SUCESSO!"
+puts "ELABORATE CONCLUIDO COM SUCESSO!"
 puts "============================================================"
