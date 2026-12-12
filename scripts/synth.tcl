@@ -59,7 +59,7 @@ check_design > ./syn/check_design_S8-1.rpt
 puts "\[Check Design\] Relatorio salvo em: ./syn/check_design_S8-1.rpt"
 
 # 7. GERAR NETLIST NÃO MAPEADA (GTECH)
-write_file -format sverilog -hier -out ./syn/minisoc_top_nao_mapeado.sv
+write_file -format verilog -hier -out ./syn/minisoc_top_nao_mapeado.v
 puts "\[Netlist\] Salvo em: ./syn/minisoc_top_nao_mapeado.sv"
 
 # ============================================================
