@@ -1,75 +1,64 @@
 # ============================================================
-# Script de Síntese - SAED32_EDK
-# Suporte a SystemVerilog (.sv) - Projeto Acelerador AES + SPI
+# Script de S8-1 - Elaborate e Infraestrutura
+# Projeto: MiniSoC AES (Top: minisoc_top)
 # ============================================================
 
 # 1. CARREGAR CONFIGURAÇÃO
-source ./scripts/.synopsys_dc.setup
+source ./.synopsys_dc.setup
 
-# 2. LER OS ARQUIVOS RTL (SYSTEMVERILOG)
-# É necessário listar todos os arquivos do projeto na ordem correta de dependência
+# 2. LER OS ARQUIVOS RTL (Ordem de dependência: submodulos -> topo)
+puts "\n============================================================"
+puts "ANALISANDO RTL..."
+puts "============================================================"
+
 analyze -format sverilog [list \
-    ./rtl/spi_interface.sv \
-    ./rtl/sync_cdc.sv \
-    ./rtl/reg_bank.sv \
-    ./rtl/aes_core.sv \
-    ./rtl/power_ctrl.sv \
-    ./rtl/aes_spi_top.sv \
+    ./rtl/minisoc_aes/minisoc_aes_add_round_key.sv \
+    ./rtl/minisoc_aes/minisoc_aes_sbox.sv \
+    ./rtl/minisoc_aes/minisoc_aes_inv_sbox.sv \
+    ./rtl/minisoc_aes/minisoc_aes_sub_bytes.sv \
+    ./rtl/minisoc_aes/minisoc_aes_inv_sub_bytes.sv \
+    ./rtl/minisoc_aes/minisoc_aes_shift_rows.sv \
+    ./rtl/minisoc_aes/minisoc_aes_inv_shift_rows.sv \
+    ./rtl/minisoc_aes/minisoc_aes_mix_columns.sv \
+    ./rtl/minisoc_aes/minisoc_aes_inv_mix_columns.sv \
+    ./rtl/minisoc_aes/minisoc_aes_dp.sv \
+    ./rtl/minisoc_aes/minisoc_aes_key_exp.sv \
+    ./rtl/minisoc_aes/minisoc_aes_top.sv \
+    ./rtl/minisoc_mem/minisoc_mem_mux.sv \
+    ./rtl/minisoc_mem/minisoc_memory.sv \
+    ./rtl/minisoc_pll/minisoc_pll_mock.sv \
+    ./rtl/minisoc_spi/minisoc_spi_rx.sv \
+    ./rtl/minisoc_spi/minisoc_spi_tx.sv \
+    ./rtl/minisoc_spi/minisoc_spi_core.sv \
+    ./rtl/minisoc_spi/minisoc_spi.sv \
+    ./rtl/minisoc_top/minisoc_sys_reset.sv \
+    ./rtl/minisoc_top/minisoc_top.sv \
 ]
 
 # 3. ELABORAR O DESIGN
-# O topo do projeto agora é o aes_spi_top
-elaborate aes_spi_top
+puts "\n============================================================"
+puts "ELABORANDO minisoc_top..."
+puts "============================================================"
+elaborate minisoc_top -architecture verilog -library WORK
 
 # 4. LINKAR O DESIGN
+# O link resolve as instâncias (garante que todos os módulos foram encontrados)
 link
 
-# 5. Gerar o arquivo de netlist não mapeado (opcional)
-write_file -format sverilog -hier -out ./syn/aes_spi_top_nao_mapeado.sv
+# 5. CHECAGEM DE DESIGN
+# Verifica problemas de conectividade, múltiplos drivers, latches, etc.
+check_design > ./syn/check_design_S8-1.rpt
+puts "[Check Design] Relatório salvo em: ./syn/check_design_S8-1.rpt"
 
-# 6. CARREGAR CONSTRAINTS (SDC)
-# O SDC será desenvolvido na Semana 7 (rodada inicial de síntese)
-read_sdc ./scripts/constraints.sdc
+# 6. GERAR NETLIST NÃO MAPEADA (GTECH)
+# Isso é ótimo para provar que o elaborou corretamente antes de mapear para a SAED32
+write_file -format sverilog -hier -out ./syn/minisoc_top_nao_mapeado.sv
+puts "[Netlist] Salvo em: ./syn/minisoc_top_nao_mapeado.sv"
 
-# 7. SÍNTESE
+# ============================================================
+# FIM DA S8-1. 
+# O compile_ultra e read_sdc ficam para as etapas S8-2 e S8-5.
+# ============================================================
 puts "\n============================================================"
-puts "INICIANDO SÍNTESE (SystemVerilog)..."
-puts "============================================================"
-compile_ultra
-
-# 8. RELATÓRIOS PÓS-SÍNTESE
-# Direcionando os relatórios para a pasta syn/
-puts "\n============================================================"
-puts "RELATÓRIOS PÓS-SÍNTESE"
-puts "============================================================"
-
-report_area -hierarchy > ./syn/area_pos.rpt
-puts "\n[Área] Relatório salvo em: ./syn/area_pos.rpt"
-
-report_timing > ./syn/timing_relatorio.rpt
-puts "[Timing] Relatório salvo em: ./syn/timing_relatorio.rpt"
-
-report_power > ./syn/power.rpt
-puts "[Power] Relatório salvo em: ./syn/power.rpt"
-
-report_constraint -all_violators -check_type setup > ./syn/setup_violations.rpt
-puts "[Setup Violations] Relatório salvo em: ./syn/setup_violations.rpt"
-
-report_constraint -all_violators -check_type hold > ./syn/hold_violations.rpt
-puts "[Hold Violations] Relatório salvo em: ./syn/hold_violations.rpt"
-
-# 9. EXPORTAR NETLIST
-write -format sverilog -hierarchy -output ./syn/aes_spi_top_syn.sv
-puts "\n[Netlist] SystemVerilog salvo em: ./syn/aes_spi_top_syn.sv"
-
-write -format ddc -hierarchy -output ./syn/aes_spi_top_syn.ddc
-puts "[Netlist] DDC salvo em: ./syn/aes_spi_top_syn.ddc"
-
-# 10. SALVAR DESIGN EM MEMORY
-save_designs -force ./syn/aes_spi_top.db
-puts "[Design] Salvo em: ./syn/aes_spi_top.db"
-
-# 11. FINALIZAR
-puts "\n============================================================"
-puts "SÍNTESE CONCLUÍDA COM SUCESSO (SystemVerilog)!"
+puts "ELABORATE CONCLUÍDO COM SUCESSO!"
 puts "============================================================"

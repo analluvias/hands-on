@@ -1,14 +1,11 @@
 # ============================================================
-
-# Configuração do Synopsys Design Compiler para SAED32_EDK
-
+# .synopsys_dc.setup - MiniSoC AES (SAED32_EDK)
 # ============================================================
 
-# Caminho das bibliotecas
+# Caminho das bibliotecas (pasta 'libs' existe e tem o .db)
+set search_path "$search_path ./libs"
 
-set search_path "$search_path libs"
-
-# Biblioteca alvo
+# Biblioteca alvo (TT, 1.05V, 25C - conforme seu setup anterior)
 set target_library "saed32rvt_tt1p05v25c.db"
 
 # Biblioteca de link
@@ -20,11 +17,11 @@ set synthetic_library "dw_foundation.sldb"
 # Biblioteca de trabalho
 define_design_lib WORK -path ./syn/work
 
-# SystemVerilog
+# SystemVerilog e checagens
 set hdlin_enable_rtl_for_iq 1
-set hdlin_check_no_latch true
+set hdlin_check_no_latch true  ;# CRÍTICO: garante o critério de aceite (sem latches)
 set compile_autonogate true
 
 puts "============================================================"
-puts "SAED32 configurado com sucesso"
+puts "SAED32 configurado com sucesso para o MiniSoC"
 puts "============================================================"
