@@ -1,26 +1,16 @@
 # ============================================================
-# Script de S8-1 - Elaborate e Infraestrutura
-# Projeto: MiniSoC AES (Top: minisoc_top)
+# Script de S8-5 - Síntese Lógica (Baseline)
 # ============================================================
-
-# 0. Cria a pasta de saída
-if {![file exists ./syn]} {
-    file mkdir ./syn
-}
-
-# 1. Redireciona logs (evita sujeira na raiz)
+if {![file exists ./syn]} { file mkdir ./syn }
 set_app_var sh_log_file "./syn/dc_shell.log"
 set_app_var svf "./syn/minisoc_top.svf"
 remove_design -all
-
-# 2. Carrega configuração
 source ./scripts/.synopsys_dc.setup
 
-# 3. Analisa o RTL
+# 3. Analisa o RTL (CAMINHOS DOS BLACKBOXES)
 puts "\n============================================================"
 puts "ANALISANDO RTL..."
 puts "============================================================"
-
 analyze -format sverilog [list \
     ./rtl/minisoc_aes/minisoc_aes_add_round_key.sv \
     ./rtl/minisoc_aes/minisoc_aes_sbox.sv \
@@ -35,8 +25,8 @@ analyze -format sverilog [list \
     ./rtl/minisoc_aes/minisoc_aes_key_exp.sv \
     ./rtl/minisoc_aes/minisoc_aes_top.sv \
     ./rtl/minisoc_mem/minisoc_mem_mux.sv \
-    ./rtl/minisoc_mem/minisoc_memory.sv \
-    ./rtl/minisoc_pll/minisoc_pll_mock.sv \
+    ./rtl_bb/minisoc_memory_bb.v \
+    ./rtl_bb/minisoc_pll_mock_bb.v \
     ./rtl/minisoc_spi/minisoc_spi_rx.sv \
     ./rtl/minisoc_spi/minisoc_spi_tx.sv \
     ./rtl/minisoc_spi/minisoc_spi_core.sv \
@@ -45,21 +35,32 @@ analyze -format sverilog [list \
     ./rtl/minisoc_top/minisoc_top.sv \
 ]
 
-# 4. Elabora e Linka
-puts "\n============================================================"
-puts "ELABORANDO minisoc_top..."
-puts "============================================================"
 elaborate minisoc_top -architecture verilog -library WORK
 link
 
-# 5. Checagem de Design
-check_design > ./syn/check_design_S8-1.rpt
-puts "\[Check Design\] Relatorio salvo em: ./syn/check_design_S8-1.rpt"
+# PROTEÇÃO DE BLACKBOX (S8-4)
+puts "\n[PROTECAO] Aplicando dont_touch nos Blackboxes..."
+set_dont_touch [get_designs minisoc_memory]
+set_dont_touch [get_designs minisoc_pll_mock]
 
-# 6. Exporta netlist GTECH (Não Mapeada)
-write_file -format verilog -hier -out ./syn/minisoc_top_nao_mapeado.v
-puts "\[Netlist\] Salvo em: ./syn/minisoc_top_nao_mapeado.v"
+# Carrega constraints
+source ./scripts/constraints.sdc
+
+# SÍNTESE REAL
+puts "\n============================================================"
+puts "INICIANDO COMPILE_ULTRA..."
+puts "============================================================"
+compile_ultra
+
+# Relatórios
+report_area -hierarchy > ./syn/area_pos.rpt
+report_timing > ./syn/timing_relatorio.rpt
+report_power > ./syn/power.rpt
+report_constraint -all_violators -check_type setup > ./syn/setup_violations.rpt
+
+# Exporta netlist
+write -format verilog -hierarchy -output ./syn/minisoc_top_syn.v
 
 puts "\n============================================================"
-puts "ELABORATE CONCLUIDO COM SUCESSO!"
+puts "SÍNTESE CONCLUÍDA COM SUCESSO!"
 puts "============================================================"
