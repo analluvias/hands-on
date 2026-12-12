@@ -543,7 +543,7 @@ clean_sim:
 clean_synth:
 	@echo "clean_synth: removendo artefatos de síntese..."
 	rm -rf $(SYNTH_DIR)
-	rm -f command.log default.svf alib-*
+	rm -rf command.log default.svf alib-* WORK
 
 clean: clean_sim clean_synth
 	@echo "clean: artefatos de simulação e síntese removidos."
