@@ -52,6 +52,7 @@ set_input_delay  -clock mem_clk 1.0 [get_ports mem_i_data]
 set_input_delay  -clock mem_clk 1.0 [get_ports mem_i_addr]
 set_input_delay  -clock mem_clk 1.0 [get_ports mem_i_wr_en]
 set_output_delay -clock mem_clk 1.0 [get_ports mem_o_data]
+set_input_delay 0.0 -clock clk [get_ports rst_n]
 
 # ==============================================================================
 # 5. EXCEÇÕES E CDC (S8-3)
