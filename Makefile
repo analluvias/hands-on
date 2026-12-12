@@ -1,18 +1,5 @@
 # =============================================================================
-# MiniSoC AES — Makefile de build, validação e release (RTL v1.0)
-#
-# Convenções:
-#   - Targets <mod>_lint      : vlogan com +lint=all (não compila)
-#   - Targets <mod>_syntax    : vlogan (RTL + TB)
-#   - Targets <mod>_compile   : syntax + vcs
-#   - Targets <mod>_run       : compile + executa simv
-#
-# Fluxo de release (Issue 7):
-#   make clean
-#   make release_lint      # gera release_lint.log
-#   make release_check     # regressão completa (mem, mux, sys_reset, top, cdc, e2e)
-#   make release_bundle    # tarball para o parceiro
-#   make release_tag       # cria tag rtl-v1.0 (working tree deve estar limpo)
+# MiniSoC AES — Makefile de build, simulação, síntese e release (v1.0)
 # =============================================================================
 
 # ==========================================
@@ -30,6 +17,12 @@ REPORT_DIR  = docs/reports
 FM_DIR      = formal
 UPF_DIR     = upf
 RELEASE_DIR = docs/release_v1.0
+
+# ==========================================
+# Ferramentas de Síntese (Semana 8)
+# ==========================================
+DC_SHELL     ?= dc_shell
+SYNTH_SCRIPT ?= $(SCRIPTS_DIR)/synth.tcl
 
 # ==========================================
 # AES primitives (Semana 3)
@@ -151,7 +144,7 @@ CDC_TB    = $(TB_DIR)/minisoc_cdc_tb.sv
 CDC_TOP   = minisoc_cdc_tb
 
 # ==========================================
-# Flags
+# Flags de Simulação
 # ==========================================
 TIMESCALE = 1ns/1ps
 
@@ -195,6 +188,11 @@ help:
 	@echo "  make e2e_run [PLL_DIV=1|2|4|8]            (14 passos da §9)"
 	@echo "  make e2e_regress                          (3x cada divisor, sem recompilar)"
 	@echo ""
+	@echo "Síntese Lógica (Semana 8):"
+	@echo "  make synth                                (roda Design Compiler)"
+	@echo "  make synth_gui                            (abre DC com GUI)"
+	@echo "  make clean_synth                          (limpa a pasta syn/)"
+	@echo ""
 	@echo "Release:"
 	@echo "  make release_lint                         (gera release_lint.log)"
 	@echo "  make release_check                        (regressão completa)"
@@ -204,14 +202,27 @@ help:
 	@echo ""
 	@echo "Utilidades:"
 	@echo "  make vectors                              (gera tb/vectors/*.mem)"
-	@echo "  make gitignore                            (cria .gitignore padrão)"
-	@echo "  make clean                                (limpa simv, preserva *.log de release)"
-	@echo "  make clean_logs                           (remove *.log — CUIDADO: apaga release_lint.log)"
+	@echo "  make clean                                (limpa sim E síntese)"
+	@echo "  make clean_logs                           (remove *.log — CUIDADO)"
 	@echo "  make clean_all                            (clean + clean_logs)"
 	@echo ""
 	@echo "Waveform:"
 	@echo "  make wave / pll_wave / spi_core_wave      (Verdi)"
 	@echo ""
+
+# ==========================================
+# Síntese Lógica e STA (Semana 8)
+# ==========================================
+synth:
+	@echo "=== Iniciando Síntese Lógica (Design Compiler) ==="
+	@mkdir -p $(SYNTH_DIR)
+	$(DC_SHELL) -f $(SYNTH_SCRIPT) | tee $(SYNTH_DIR)/sintese_final.log
+	@echo "Síntese concluída. Relatórios em $(SYNTH_DIR)/"
+
+synth_gui:
+	@echo "=== Abrindo Design Compiler GUI ==="
+	@mkdir -p $(SYNTH_DIR)
+	$(DC_SHELL) -gui -f $(SYNTH_SCRIPT)
 
 # ==========================================
 # AES primitives
@@ -246,7 +257,7 @@ pll_run: pll_compile
 	./simv_pll
 
 # ==========================================
-# SPI RX
+# SPI RX / Core / TX / Top
 # ==========================================
 spi_rx_lint:
 	@echo "=== Lint SPI RX ==="
@@ -261,9 +272,6 @@ spi_rx_compile:
 spi_rx_run: spi_rx_compile
 	./simv_spi_rx
 
-# ==========================================
-# SPI core
-# ==========================================
 spi_core_lint:
 	@echo "=== Lint SPI core (RTL) ==="
 	vlogan $(VLOGAN_FLAGS) $(SPI_CORE_FILES)
@@ -280,9 +288,6 @@ spi_core_run: spi_core_compile
 spi_core_wave:
 	verdi -ssf spi_core.fsdb &
 
-# ==========================================
-# SPI TX
-# ==========================================
 spi_tx_lint:
 	@echo "=== Lint SPI TX ==="
 	vlogan $(VLOGAN_FLAGS) $(SPI_TX_FILES)
@@ -296,9 +301,6 @@ spi_tx_compile:
 spi_tx_run: spi_tx_compile
 	./simv_spi_tx
 
-# ==========================================
-# SPI top
-# ==========================================
 spi_lint:
 	@echo "=== Lint SPI (top) ==="
 	vlogan $(VLOGAN_FLAGS) $(SPI_TOP_FILES)
@@ -348,7 +350,7 @@ mem_mux_run: mem_mux_compile
 	./simv_mem_mux
 
 # ==========================================
-# AES top
+# AES top / AES + memória
 # ==========================================
 aes_top_lint:
 	@echo "=== Lint AES Top ==="
@@ -366,9 +368,6 @@ aes_top_compile: aes_top_syntax
 aes_top_run: aes_top_compile
 	./simv_aes_top
 
-# ==========================================
-# Vetores
-# ==========================================
 vectors:
 	@echo "=== Gerando vetores AES (ECB/CBC/CTR) ==="
 	python3 $(VECTORS_SCRIPT) --out-dir $(VECTORS_DIR)
@@ -376,9 +375,6 @@ vectors:
 vectors_clean:
 	rm -rf $(VECTORS_DIR)
 
-# ==========================================
-# AES + memória
-# ==========================================
 aes_mem_lint:
 	@echo "=== Lint AES + Memory (com mux) ==="
 	vlogan $(VLOGAN_FLAGS) $(AES_MEM_FILES)
@@ -393,7 +389,7 @@ aes_mem_run: aes_mem_compile
 	./simv_aes_mem | tee aes_mem_run.log
 
 # ==========================================
-# Top-level
+# Top-level / Reset / E2E / CDC
 # ==========================================
 top_lint:
 	@echo "=== Lint Top-Level ==="
@@ -411,9 +407,6 @@ top_compile: top_syntax
 top_run: top_compile
 	./simv_top
 
-# ==========================================
-# Reset sequencer
-# ==========================================
 sys_reset_lint:
 	@echo "=== Lint Sys Reset Sequencer ==="
 	vlogan $(VLOGAN_FLAGS) $(SYS_RST_FILES)
@@ -427,9 +420,6 @@ sys_reset_compile:
 sys_reset_run: sys_reset_compile
 	./simv_sys_reset
 
-# ==========================================
-# End-to-end
-# ==========================================
 e2e_lint:
 	@echo "=== Lint End-to-End ==="
 	vlogan $(VLOGAN_FLAGS) $(E2E_FILES)
@@ -443,7 +433,6 @@ e2e_compile:
 e2e_run: e2e_compile
 	./simv_e2e +PLL_DIV=$(PLL_DIV)
 
-# Regressão e2e sem recompilar (assume simv_e2e já compilado)
 e2e_regress:
 	@if [ ! -x ./simv_e2e ]; then \
 	    echo "simv_e2e não existe — rodando e2e_compile primeiro..."; \
@@ -457,9 +446,6 @@ e2e_regress:
 	    echo "  DIV=$$d: $$(grep -c '14/14 PASS' e2e_div$${d}_postfix.log)/3 PASS"; \
 	done
 
-# ==========================================
-# CDC stress
-# ==========================================
 cdc_lint:
 	@echo "=== Lint CDC TB ==="
 	vlogan $(VLOGAN_FLAGS) $(CDC_FILES)
@@ -547,18 +533,20 @@ release_tag:
 	@echo "Tag criada. Para publicar: git push origin rtl-v1.0"
 
 # ==========================================
-# .gitignore
-# ==========================================
-
-# ==========================================
 # Clean
 # ==========================================
-# clean: remove artefatos de simulação, PRESERVA *.log de release
+# clean_sim: remove artefatos de simulação, PRESERVA *.log de release
 clean_sim:
 	rm -rf csrc simv* *.daidir novas* AN.DB ucli.key verdi* DVEfiles .vlogan* *.fsdb work.lib++
 
-clean: clean_sim
-	@echo "clean: artefatos de simulação removidos."
+# clean_synth: remove artefatos de síntese (Design Compiler)
+clean_synth:
+	@echo "clean_synth: removendo artefatos de síntese..."
+	rm -rf $(SYNTH_DIR)
+	rm -f command.log default.svf alib-*
+
+clean: clean_sim clean_synth
+	@echo "clean: artefatos de simulação e síntese removidos."
 	@echo "       Logs de release preservados: release_lint.log, release_check.log, e2e_div*_postfix.log."
 	@echo "       Para remover TODOS os *.log: make clean_logs"
 
@@ -573,6 +561,7 @@ clean_all: clean clean_logs
 # .PHONY
 # ==========================================
 .PHONY: help \
+	synth synth_gui \
 	lint syntax compile run \
 	pll_lint pll_syntax pll_compile pll_run \
 	spi_rx_lint spi_rx_compile spi_rx_run \
@@ -589,6 +578,5 @@ clean_all: clean clean_logs
 	cdc_lint cdc_compile cdc_run \
 	vectors vectors_clean \
 	release_lint release_check release_bundle release_all release_tag \
-	gitignore \
-	clean clean_sim clean_logs clean_all \
+	clean clean_sim clean_synth clean_logs clean_all \
 	wave pll_wave
