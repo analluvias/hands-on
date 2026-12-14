@@ -1,95 +1,63 @@
 // =============================================================================
-// minisoc_spi_core.sv — versão Issue 6 (Semana 7)
+// minisoc_spi_core.sv — versão Semana 8 (pipeline para timing em 2 GHz)
 //
-// Mudanças vs. versão anterior:
-//   V-1: novo output cmd_start_toggle (toggle em clk). O output cmd_start
-//        (pulse) é mantido para compatibilidade com spi_core_tb / spi_tb.
-//   V-2: 2FF por bit em status_busy/done/error/blocks_done (entrada).
-//        Esses sinais vêm de minisoc_aes_top (sys_clk) e agora são
-//        sincronizados para clk antes de entrar no register bank.
-//   V-4: SVA de contrato — mem_sel_aes só muda com AES idle.
-//
-// O módulo NÃO sabe que os sinais vêm de outro domínio; apenas aplica
-// o sincronizador clássico nos inputs. Isso mantém a interface externa
-// estável.
+// Única mudança vs. S8-6: registra os campos do frame_data em um estágio
+// intermediário antes do decode/escrita. Adiciona 1 ciclo (0.5 ns @ 2 GHz)
+// de latência no register bank — invisível no protocolo SPI (25 MHz, ≥50 ns
+// entre transações).
 // =============================================================================
 
 module minisoc_spi_core (
     input  logic         clk,
     input  logic         rst_n,
-
-    // RX (domínio spi_sclk)
     input  logic [39:0]  frame_data,
     input  logic         frame_valid_toggle,
-
-    // Status externos (chegam do domínio sys_clk; sincronizados aqui)
     input  logic         status_busy,
     input  logic         status_done,
     input  logic         status_error,
     input  logic [8:0]   status_blocks_done,
     input  logic         pll_locked,
-
-    // Config para o AES engine (raw, clk domain)
     output logic [127:0] cfg_key,
     output logic [127:0] cfg_iv,
     output logic [63:0]  cfg_counter,
     output logic [8:0]   cfg_num_blocks,
     output logic [2:0]   cfg_mode,
     output logic         cfg_decrypt,
-
-    // --- START: pulse (compat) e toggle (CDC) -----------------------------
-    output logic         cmd_start,          // pulse de 1 clk (mantido p/ TBs)
-    output logic         cmd_start_toggle,   // toggle (CDC-safe)
-
-    // Para o MISO TX (Issue 4)
+    output logic         cmd_start,
+    output logic         cmd_start_toggle,
     output logic [31:0]  read_data,
-
-    // --- Saídas para o PLL e o Memory Mux --------------------------------
     output logic         pll_enable,
     output logic [1:0]   pll_div_sel,
     output logic         mem_sel_aes
 );
 
-    // =========================================================================
-    // 1. CDC: 2FF + edge detect em frame_valid_toggle
-    // =========================================================================
+    // 1. CDC FF sync (inalterado)
     (* async_reg = "true" *) logic ff1, ff2;
     logic ff3;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            ff1 <= 1'b0;
-            ff2 <= 1'b0;
-            ff3 <= 1'b0;
+            ff1 <= 1'b0; ff2 <= 1'b0; ff3 <= 1'b0;
         end else begin
             ff1 <= frame_valid_toggle;
             ff2 <= ff1;
             ff3 <= ff2;
         end
     end
-
     wire frame_pulse = ff2 ^ ff3;
 
-    // =========================================================================
-    // 2. V-2: sincronização de status_* (sys_clk → clk)
-    //
-    // 2FF por bit. Os sinais são quasi-estáticos:
-    //   status_done/error: sticky, transições isoladas
-    //   status_busy:      0→1 no START, 1→0 no DONE
-    //   status_blocks_done: incrementa com ≥ 10 rounds entre passos
-    // =========================================================================
+    // 2. Status 2FF sync (inalterado)
     (* async_reg = "true" *) logic       sbusy_s1, sdone_s1, serr_s1;
     (* async_reg = "true" *) logic [8:0] sbd_s1;
-
     logic        sbusy_s2, sdone_s2, serr_s2;
     logic [8:0]  sbd_s2;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            sbusy_s1 <= 1'b0;  sbusy_s2 <= 1'b0;
-            sdone_s1 <= 1'b0;  sdone_s2 <= 1'b0;
-            serr_s1  <= 1'b0;  serr_s2  <= 1'b0;
-            sbd_s1   <= 9'd0;  sbd_s2   <= 9'd0;
+            sbusy_s1 <= 1'b0; sbusy_s2 <= 1'b0;
+            sdone_s1 <= 1'b0; sdone_s2 <= 1'b0;
+            serr_s1  <= 1'b0; serr_s2  <= 1'b0;
+            sbd_s1   <= 9'd0; sbd_s2   <= 9'd0;
         end else begin
             sbusy_s1 <= status_busy;         sbusy_s2 <= sbusy_s1;
             sdone_s1 <= status_done;         sdone_s2 <= sdone_s1;
@@ -98,17 +66,29 @@ module minisoc_spi_core (
         end
     end
 
-    // =========================================================================
-    // 3. Decode (frame_data DIRETO — quasi-estático, coberto pelo 2FF de
-    //    frame_valid_toggle)
-    // =========================================================================
-    wire        rwb   = frame_data[39];
-    wire [5:0]  addr  = frame_data[38:33];
-    wire [31:0] wdata = frame_data[31:0];
+    // 3. NOVO: estágio de pipeline — registra os campos do frame
+    logic        pipe_valid_q;
+    logic        pipe_rwb_q;
+    logic [5:0]  pipe_addr_q;
+    logic [31:0] pipe_wdata_q;
 
-    // =========================================================================
-    // 4. Register bank
-    // =========================================================================
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            pipe_valid_q <= 1'b0;
+            pipe_rwb_q   <= 1'b0;
+            pipe_addr_q  <= 6'd0;
+            pipe_wdata_q <= 32'd0;
+        end else begin
+            pipe_valid_q <= frame_pulse;
+            if (frame_pulse) begin
+                pipe_rwb_q   <= frame_data[39];
+                pipe_addr_q  <= frame_data[38:33];
+                pipe_wdata_q <= frame_data[31:0];
+            end
+        end
+    end
+
+    // 4. Register bank (usa pipe_*)
     logic [127:0] key_q;
     logic [127:0] iv_q;
     logic [63:0]  counter_q;
@@ -147,37 +127,34 @@ module minisoc_spi_core (
             mem_sel_aes_q <= 1'b0;
             pll_enable_q  <= 1'b0;
             pll_div_sel_q <= 2'd0;
-        end else if (frame_pulse && !rwb) begin
-            case (addr)
-                ADDR_KEY0:       key_q[127:96]    <= wdata;
-                ADDR_KEY1:       key_q[95:64]     <= wdata;
-                ADDR_KEY2:       key_q[63:32]     <= wdata;
-                ADDR_KEY3:       key_q[31:0]      <= wdata;
-                ADDR_IV0:        iv_q[127:96]     <= wdata;
-                ADDR_IV1:        iv_q[95:64]      <= wdata;
-                ADDR_IV2:        iv_q[63:32]      <= wdata;
-                ADDR_IV3:        iv_q[31:0]       <= wdata;
-                ADDR_CTR_HI:     counter_q[63:32] <= wdata;
-                ADDR_CTR_LO:     counter_q[31:0]  <= wdata;
-                ADDR_NUM_BLOCKS: num_blocks_q     <= wdata[8:0];
+        end else if (pipe_valid_q && !pipe_rwb_q) begin
+            case (pipe_addr_q)
+                ADDR_KEY0:       key_q[127:96]    <= pipe_wdata_q;
+                ADDR_KEY1:       key_q[95:64]     <= pipe_wdata_q;
+                ADDR_KEY2:       key_q[63:32]     <= pipe_wdata_q;
+                ADDR_KEY3:       key_q[31:0]      <= pipe_wdata_q;
+                ADDR_IV0:        iv_q[127:96]     <= pipe_wdata_q;
+                ADDR_IV1:        iv_q[95:64]      <= pipe_wdata_q;
+                ADDR_IV2:        iv_q[63:32]      <= pipe_wdata_q;
+                ADDR_IV3:        iv_q[31:0]       <= pipe_wdata_q;
+                ADDR_CTR_HI:     counter_q[63:32] <= pipe_wdata_q;
+                ADDR_CTR_LO:     counter_q[31:0]  <= pipe_wdata_q;
+                ADDR_NUM_BLOCKS: num_blocks_q     <= pipe_wdata_q[8:0];
                 ADDR_AES_CTRL: begin
-                    decrypt_q <= wdata[1];
-                    mode_q    <= wdata[4:2];
-                    // wdata[0] (START) NÃO armazena
+                    decrypt_q <= pipe_wdata_q[1];
+                    mode_q    <= pipe_wdata_q[4:2];
                 end
                 ADDR_SYS_CTRL: begin
-                    mem_sel_aes_q <= wdata[0];
-                    pll_enable_q  <= wdata[1];
-                    pll_div_sel_q <= wdata[3:2];
+                    mem_sel_aes_q <= pipe_wdata_q[0];
+                    pll_enable_q  <= pipe_wdata_q[1];
+                    pll_div_sel_q <= pipe_wdata_q[3:2];
                 end
                 default: ;
             endcase
         end
     end
 
-    // =========================================================================
-    // 5. cmd_start (pulse, compat) e cmd_start_toggle (CDC)
-    // =========================================================================
+    // 5. cmd_start (usa pipe_*)
     logic cmd_start_q;
     logic cmd_start_toggle_q;
 
@@ -187,7 +164,7 @@ module minisoc_spi_core (
             cmd_start_toggle_q <= 1'b0;
         end else begin
             cmd_start_q <= 1'b0;
-            if (frame_pulse && !rwb && (addr == ADDR_AES_CTRL) && wdata[0]) begin
+            if (pipe_valid_q && !pipe_rwb_q && (pipe_addr_q == ADDR_AES_CTRL) && pipe_wdata_q[0]) begin
                 cmd_start_q        <= 1'b1;
                 cmd_start_toggle_q <= ~cmd_start_toggle_q;
             end
@@ -197,24 +174,22 @@ module minisoc_spi_core (
     assign cmd_start        = cmd_start_q;
     assign cmd_start_toggle = cmd_start_toggle_q;
 
-    // =========================================================================
-    // 6. Leitura — usa status_* JÁ SINCRONIZADOS (V-2)
-    // =========================================================================
+    // 6. Read data (usa pipe_*)
     logic [31:0] read_data_q;
 
     wire [31:0] aes_status_word = {
         20'd0,
-        sbd_s2,        // [11:3]  ← sincronizado
-        serr_s2,       // [2]     ← sincronizado
-        sdone_s2,      // [1]     ← sincronizado
-        sbusy_s2       // [0]     ← sincronizado
+        sbd_s2,
+        serr_s2,
+        sdone_s2,
+        sbusy_s2
     };
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             read_data_q <= 32'd0;
-        end else if (frame_pulse && rwb) begin
-            case (addr)
+        end else if (pipe_valid_q && pipe_rwb_q) begin
+            case (pipe_addr_q)
                 ADDR_KEY0:       read_data_q <= key_q[127:96];
                 ADDR_KEY1:       read_data_q <= key_q[95:64];
                 ADDR_KEY2:       read_data_q <= key_q[63:32];
@@ -238,9 +213,7 @@ module minisoc_spi_core (
 
     assign read_data = read_data_q;
 
-    // =========================================================================
-    // 7. Saídas
-    // =========================================================================
+    // 7. Outputs
     assign cfg_key        = key_q;
     assign cfg_iv         = iv_q;
     assign cfg_counter    = counter_q;
@@ -251,9 +224,7 @@ module minisoc_spi_core (
     assign pll_div_sel    = pll_div_sel_q;
     assign mem_sel_aes    = mem_sel_aes_q;
 
-    // =========================================================================
-    // 8. V-4: SVA de contrato — mem_sel_aes só muda com AES idle (§7.2)
-    // =========================================================================
+    // 8. SVA
     // synthesis translate_off
     property p_sel_change_aes_idle;
         @(posedge clk) $changed(mem_sel_aes_q) |-> !sbusy_s2;

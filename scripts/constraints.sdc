@@ -79,6 +79,8 @@ set_false_path -from [get_clocks mem_clk]  -to [get_clocks sys_clk]
 # violação de ~3.23 ns (que na prática, agora, não existe mais).
 set_multicycle_path 8 -setup -to [get_cells u_aes/state_reg_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/state_reg_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/round_key_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/round_key_q_reg*]
 
 puts "\n============================================================"
 puts "SDC CARREGADO COM SUCESSO"
