@@ -82,6 +82,42 @@ set_multicycle_path 7 -hold  -to [get_cells u_aes/state_reg_reg*]
 set_multicycle_path 8 -setup -to [get_cells u_aes/round_key_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/round_key_q_reg*]
 
+# ------------------------------------------------------------------------------
+# SPI register bank (quasi-static — escrita uma vez por frame SPI, 50ns+ idle)
+# ------------------------------------------------------------------------------
+set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/key_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/key_q_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/iv_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/iv_q_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/counter_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/counter_q_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/num_blocks_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/num_blocks_q_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/mode_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/mode_q_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/decrypt_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/decrypt_q_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/mem_sel_aes_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/mem_sel_aes_q_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/pll_enable_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/pll_enable_q_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/pll_div_sel_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/pll_div_sel_q_reg*]
+
+# ------------------------------------------------------------------------------
+# AES chain/ctr/block management (atualizados uma vez por bloco, ~97 ciclos)
+# ------------------------------------------------------------------------------
+set_multicycle_path 8 -setup -to [get_cells u_aes/ctr_reg_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/ctr_reg_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/chain_reg_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/chain_reg_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/block_idx_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/block_idx_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/blocks_done_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/blocks_done_q_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/done_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/done_q_reg*]
+
 puts "\n============================================================"
 puts "SDC CARREGADO COM SUCESSO"
 puts "============================================================"
