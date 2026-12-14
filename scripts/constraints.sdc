@@ -1,5 +1,5 @@
 # ==============================================================================
-# constraints.sdc - MiniSoC AES (S8-2 e S8-3)
+# constraints.sdc - MiniSoC AES (S8-2, S8-3 e correção S8-7)
 # Baseado no Block Guide v1.0.0
 # ==============================================================================
 
@@ -19,18 +19,17 @@ create_clock -name mem_clk  -period $MEM_CLK_PERIOD  [get_ports mem_clk]
 
 # ------------------------------------------------------------------------------
 # CLOCK GERADO: sys_clk
-# O PLL está configurado por padrão para dividir por 2 (1.0 GHz).
-# Se o instrutor exigir outra divisão, mude o -divide_by (ex: 4 para 500 MHz).
-# O pino 'sys_clk' é a saída do blackbox minisoc_pll_mock.
+# O PLL suporta ÷1, ÷2, ÷4, ÷8 em runtime (PLL_DIV_SEL).
+# Sintetizamos no PIOR CASO: ÷1 (2 GHz = mesmo período do clk).
+# Se o design fecha em ÷1, fecha com folga em ÷2/÷4/÷8.
 # ------------------------------------------------------------------------------
 create_generated_clock -name sys_clk \
     -source [get_ports clk] \
-    -divide_by 2 \
+    -divide_by 1 \
     [get_pins u_pll/sys_clk]
 
 # ==============================================================================
 # 3. GRUPOS ASSÍNCRONOS (S8-2)
-# O SPI e a Memória Externa são domínios assíncronos em relação ao clk/sys_clk.
 # ==============================================================================
 set_clock_groups -asynchronous \
     -group {clk sys_clk} \
@@ -40,41 +39,46 @@ set_clock_groups -asynchronous \
 # ==============================================================================
 # 4. I/O DELAYS (S8-3)
 # ==============================================================================
-# --- Interface SPI ---
-# Assumindo um atraso de board/externo padrão (ex: 2ns)
 set_input_delay  -clock spi_sclk 2.0 [get_ports spi_cs_n]
 set_input_delay  -clock spi_sclk 2.0 [get_ports spi_mosi]
 set_output_delay -clock spi_sclk 2.0 [get_ports spi_miso]
 
-# --- Interface de Memória Externa ---
-# Assumindo um atraso de board/externo padrão (ex: 1ns)
 set_input_delay  -clock mem_clk 1.0 [get_ports mem_i_data]
 set_input_delay  -clock mem_clk 1.0 [get_ports mem_i_addr]
 set_input_delay  -clock mem_clk 1.0 [get_ports mem_i_wr_en]
 set_output_delay -clock mem_clk 1.0 [get_ports mem_o_data]
+
 set_input_delay 0.0 -clock clk [get_ports rst_n]
 
 # ==============================================================================
 # 5. EXCEÇÕES E CDC (S8-3)
 # ==============================================================================
-# Reset global é assíncrono
 set_false_path -from [get_ports rst_n]
 
-# Crossing: spi_sclk -> clk (frame_valid_toggle e frame_data)
 set_false_path -from [get_clocks spi_sclk] -to [get_clocks clk]
+set_false_path -from [get_clocks clk]      -to [get_clocks spi_sclk]
 
-# Crossing: clk -> spi_sclk (read_data)
-set_false_path -from [get_clocks clk] -to [get_clocks spi_sclk]
+set_false_path -from [get_clocks clk]      -to [get_clocks sys_clk]
+set_false_path -from [get_clocks sys_clk]  -to [get_clocks clk]
 
-# Crossing: clk -> sys_clk (cmd_start_toggle, cfg_key, etc.)
-set_false_path -from [get_clocks clk] -to [get_clocks sys_clk]
+set_false_path -from [get_clocks sys_clk]  -to [get_clocks mem_clk]
+set_false_path -from [get_clocks mem_clk]  -to [get_clocks sys_clk]
 
-# Crossing: sys_clk -> clk (status_busy, status_done, etc.)
-set_false_path -from [get_clocks sys_clk] -to [get_clocks clk]
-
-# A memória é um blackbox e possui contrato de ownership (sem CDC lógico)
-set_false_path -from [get_clocks sys_clk] -to [get_clocks mem_clk]
-set_false_path -from [get_clocks mem_clk] -to [get_clocks sys_clk]
+# ==============================================================================
+# 6. MULTI-CYCLE PATHS (correção de timing Semana 8)
+# ==============================================================================
+# O FSM do AES foi modificado (minisoc_aes_top.sv): cada rodada agora
+# gasta 8 ciclos (sub_cnt 0..7) em ST_ROUNDS. O mesmo vale para
+# ST_FETCH_PREP (8 ciclos antes de capturar state_reg).
+#
+# Portanto, o caminho combinacional do datapath (state_reg -> u_dp ->
+# state_reg) e os caminhos de preparação (round_key_q / fetched_data ->
+# state_in_initial -> state_reg) têm 8 ciclos para estabilizar.
+#
+# Sem este MCP, o DC continua analisando como single-cycle e reporta
+# violação de ~3.23 ns (que na prática, agora, não existe mais).
+set_multicycle_path 8 -setup -to [get_cells u_aes/state_reg_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/state_reg_reg*]
 
 puts "\n============================================================"
 puts "SDC CARREGADO COM SUCESSO"

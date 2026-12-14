@@ -1,14 +1,15 @@
 // =============================================================================
-// minisoc_aes_top.sv — versão Issue 6 (Semana 7)
+// minisoc_aes_top.sv — versão Semana 8 (correção de timing)
 //
-// Mudanças vs. versão anterior:
-//   V-1: input cmd_start_toggle (toggle de clk). Internamente, 2FF + edge
-//        detect em sys_clk geram o pulse local cmd_start_sync consumido pela
-//        FSM. O input cmd_start (pulse) foi removido — o TB do módulo
-//        atualiza para o novo nome.
-//   V-3: 2FF em cfg_* (V-3) no lado sys_clk. FSM captura cfg_*_sync.
+// Mudanças vs. Semana 7:
+//   - c_use_inv registrado (elimina caminho combinacional de c_mode)
+//   - round_idx_q e round_key_q registrados
+//   - sub_cnt de 8 ciclos por round (MCP 8 no SDC)
+//   - Novo estado ST_FETCH_PREP entre FETCH e ROUNDS
+//   - aes_input_pre_rk usa fetched_data (q3) e state_in_initial usa round_key_q
+//   - final_data usa c_use_inv (registrado)
 //
-// Todo o resto do FSM e do datapath permanece idêntico.
+// Latência por bloco: ~97 ciclos (5 fetch + 8 prep + 80 rounds + 4 write)
 // =============================================================================
 
 `default_nettype none
@@ -17,7 +18,6 @@ module minisoc_aes_top (
     input  logic         clk,            // sys_clk
     input  logic         rst_n,          // sys_rst_n
 
-    // Config (clk domain; 2FF interno → cfg_*_sync)
     input  logic [127:0] cfg_key,
     input  logic [127:0] cfg_iv,
     input  logic [63:0]  cfg_counter,
@@ -25,16 +25,13 @@ module minisoc_aes_top (
     input  logic [2:0]   cfg_mode,
     input  logic         cfg_decrypt,
 
-    // START: toggle vindo de clk; sincronizado internamente
     input  logic         cmd_start_toggle,
 
-    // Status (raw, sys_clk domain — serão sincronizados em spi_core)
     output logic         status_busy,
     output logic         status_done,
     output logic         status_error,
     output logic [8:0]   status_blocks_done,
 
-    // Interface de memória
     output logic [9:0]   mem_addr,
     output logic [31:0]  mem_wdata,
     output logic         mem_wr_en,
@@ -42,7 +39,7 @@ module minisoc_aes_top (
 );
 
     // =========================================================================
-    // V-1: 2FF + edge detect no cmd_start_toggle (clk → sys_clk)
+    // 2FF CDC em cmd_start_toggle (clk → sys_clk)
     // =========================================================================
     (* async_reg = "true" *) logic cs_ff1, cs_ff2;
     logic cs_ff3;
@@ -62,7 +59,7 @@ module minisoc_aes_top (
     wire cmd_start_sync = cs_ff2 ^ cs_ff3;
 
     // =========================================================================
-    // V-3: 2FF em cfg_* (clk → sys_clk)
+    // 2FF CDC em cfg_* (clk → sys_clk)
     // =========================================================================
     (* async_reg = "true" *) logic [127:0] key_s1,  key_s2;
     (* async_reg = "true" *) logic [127:0] iv_s1,   iv_s2;
@@ -90,7 +87,7 @@ module minisoc_aes_top (
     end
 
     // =========================================================================
-    // Captura de config (no START) — usa versões sincronizadas
+    // Registradores de configuração
     // =========================================================================
     logic [127:0] c_key;
     logic [127:0] c_iv;
@@ -98,20 +95,21 @@ module minisoc_aes_top (
     logic [8:0]   c_num_blocks;
     logic [2:0]   c_mode;
     logic         c_decrypt;
+    logic         c_use_inv;         // NOVO: use_inv registrado
 
     logic [127:0] chain_reg;
     logic [63:0]  ctr_reg;
-
     logic [8:0]   block_idx;
     logic [8:0]   blocks_done_q;
 
     logic [31:0]  q0, q1, q2, q3;
-    wire  [127:0] fetched_data      = {q0, q1, q2, q3};
-    wire  [127:0] fetched_data_next = {q0, q1, q2, mem_rdata};
+    wire  [127:0] fetched_data = {q0, q1, q2, q3};
 
     logic [127:0] state_reg;
     logic [3:0]   round_cnt;
     logic [3:0]   dp_round_idx;
+    logic [3:0]   round_idx_q;       // NOVO: round_idx registrado
+    logic [127:0] round_key_q;       // NOVO: round_key registrado
     wire  [127:0] dp_round_key;
     wire  [127:0] dp_out;
 
@@ -120,6 +118,7 @@ module minisoc_aes_top (
 
     logic [2:0]   fetch_cnt;
     logic [1:0]   write_cnt;
+    logic [2:0]   sub_cnt;           // NOVO: sub-contador 0..7
 
     typedef enum logic [2:0] {
         ST_IDLE,
@@ -127,6 +126,7 @@ module minisoc_aes_top (
         ST_KEY_START,
         ST_KEY_WAIT,
         ST_FETCH,
+        ST_FETCH_PREP,               // NOVO
         ST_ROUNDS,
         ST_WRITE
     } state_t;
@@ -138,8 +138,6 @@ module minisoc_aes_top (
     // =========================================================================
     // Derivados
     // =========================================================================
-    wire use_inv = c_decrypt && (c_mode != 3'b101);
-
     wire cfg_valid = (c_num_blocks != 9'd0)
                   && (c_num_blocks <= 9'd256)
                   && ((c_mode == 3'b000) || (c_mode == 3'b001) || (c_mode == 3'b101));
@@ -147,15 +145,15 @@ module minisoc_aes_top (
     wire [127:0] ctr_iv_xor = c_iv ^ {64'h0, ctr_reg};
 
     wire [127:0] aes_input_pre_rk;
-    assign aes_input_pre_rk = (c_mode == 3'b101)                    ? ctr_iv_xor
-                            : (c_mode == 3'b001 && !use_inv)        ? (fetched_data_next ^ chain_reg)
-                            :                                          fetched_data_next;
+    assign aes_input_pre_rk = (c_mode == 3'b101)               ? ctr_iv_xor
+                            : (c_mode == 3'b001 && !c_use_inv) ? (fetched_data ^ chain_reg)
+                            :                                     fetched_data;
 
-    wire [127:0] state_in_initial = aes_input_pre_rk ^ dp_round_key;
+    wire [127:0] state_in_initial = aes_input_pre_rk ^ round_key_q;
 
-    wire [127:0] final_data = (c_mode == 3'b101)                    ? (fetched_data ^ state_reg)
-                            : (c_mode == 3'b001 && use_inv)         ? (state_reg ^ chain_reg)
-                            :                                          state_reg;
+    wire [127:0] final_data = (c_mode == 3'b101)               ? (fetched_data ^ state_reg)
+                            : (c_mode == 3'b001 && c_use_inv)  ? (state_reg ^ chain_reg)
+                            :                                     state_reg;
 
     wire [9:0] block_base = {block_idx[7:0], 2'b00};
 
@@ -182,15 +180,13 @@ module minisoc_aes_top (
     );
 
     // =========================================================================
-    // round_idx
+    // round_idx (combinacional; c_use_inv e round_idx_q são registrados)
     // =========================================================================
     always_comb begin
         if (state == ST_FETCH && fetch_cnt == 3'd4)
-            dp_round_idx = use_inv ? 4'd10 : 4'd0;
-        else if (state == ST_ROUNDS)
-            dp_round_idx = use_inv ? (4'd9 - round_cnt) : (round_cnt + 4'd1);
+            dp_round_idx = c_use_inv ? 4'd10 : 4'd0;
         else
-            dp_round_idx = 4'd0;
+            dp_round_idx = round_idx_q;
     end
 
     // =========================================================================
@@ -221,45 +217,49 @@ module minisoc_aes_top (
     end
 
     // =========================================================================
-    // FSM — usa cmd_start_sync e cfg_*_sync
+    // FSM
     // =========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            state         <= ST_IDLE;
-            c_key         <= 128'd0;
-            c_iv          <= 128'd0;
-            c_counter     <= 64'd0;
-            c_num_blocks  <= 9'd0;
-            c_mode        <= 3'd0;
-            c_decrypt     <= 1'b0;
-            chain_reg     <= 128'd0;
-            ctr_reg       <= 64'd0;
-            block_idx     <= 9'd0;
-            blocks_done_q <= 9'd0;
-            q0            <= 32'd0;
-            q1            <= 32'd0;
-            q2            <= 32'd0;
-            q3            <= 32'd0;
-            state_reg     <= 128'd0;
-            round_cnt     <= 4'd0;
-            fetch_cnt     <= 3'd0;
-            write_cnt     <= 2'd0;
-            key_start     <= 1'b0;
-            done_q        <= 1'b0;
-            error_q       <= 1'b0;
+            state          <= ST_IDLE;
+            c_key          <= 128'd0;
+            c_iv           <= 128'd0;
+            c_counter      <= 64'd0;
+            c_num_blocks   <= 9'd0;
+            c_mode         <= 3'd0;
+            c_decrypt      <= 1'b0;
+            c_use_inv      <= 1'b0;
+            chain_reg      <= 128'd0;
+            ctr_reg        <= 64'd0;
+            block_idx      <= 9'd0;
+            blocks_done_q  <= 9'd0;
+            q0             <= 32'd0;
+            q1             <= 32'd0;
+            q2             <= 32'd0;
+            q3             <= 32'd0;
+            state_reg      <= 128'd0;
+            round_cnt      <= 4'd0;
+            round_idx_q    <= 4'd0;
+            round_key_q    <= 128'd0;
+            fetch_cnt      <= 3'd0;
+            write_cnt      <= 2'd0;
+            sub_cnt        <= 3'd0;
+            key_start      <= 1'b0;
+            done_q         <= 1'b0;
+            error_q        <= 1'b0;
         end else begin
             key_start <= 1'b0;
 
             case (state)
                 ST_IDLE: begin
                     if (cmd_start_sync) begin
-                        // Usa cfg_* SINCRONIZADOS (V-3)
                         c_key         <= key_s2;
                         c_iv          <= iv_s2;
                         c_counter     <= ctr_s2;
                         c_num_blocks  <= nb_s2;
                         c_mode        <= mode_s2;
                         c_decrypt     <= dec_s2;
+                        c_use_inv     <= dec_s2 && (mode_s2 != 3'b101);
                         done_q        <= 1'b0;
                         error_q       <= 1'b0;
                         state         <= ST_VALIDATE;
@@ -298,29 +298,48 @@ module minisoc_aes_top (
                         3'd2: begin q1 <= mem_rdata; fetch_cnt <= 3'd3; end
                         3'd3: begin q2 <= mem_rdata; fetch_cnt <= 3'd4; end
                         3'd4: begin
-                            q3        <= mem_rdata;
-                            state_reg <= state_in_initial;
-                            round_cnt <= 4'd0;
-                            state     <= ST_ROUNDS;
+                            q3          <= mem_rdata;
+                            round_key_q <= dp_round_key;
+                            sub_cnt     <= 3'd0;
+                            state       <= ST_FETCH_PREP;
                         end
                         default: fetch_cnt <= 3'd0;
                     endcase
                 end
 
-                ST_ROUNDS: begin
-                    state_reg <= dp_out;
-                    if (round_cnt == 4'd9) begin
-                        write_cnt <= 2'd0;
-                        state     <= ST_WRITE;
+                ST_FETCH_PREP: begin
+                    if (sub_cnt == 3'd7) begin
+                        state_reg   <= state_in_initial;
+                        round_cnt   <= 4'd0;
+                        round_idx_q <= c_use_inv ? 4'd9 : 4'd1;
+                        sub_cnt     <= 3'd0;
+                        state       <= ST_ROUNDS;
                     end else begin
-                        round_cnt <= round_cnt + 4'd1;
+                        sub_cnt <= sub_cnt + 3'd1;
+                    end
+                end
+
+                ST_ROUNDS: begin
+                    if (sub_cnt == 3'd7) begin
+                        state_reg <= dp_out;
+                        sub_cnt   <= 3'd0;
+                        if (round_cnt == 4'd9) begin
+                            write_cnt <= 2'd0;
+                            state     <= ST_WRITE;
+                        end else begin
+                            round_cnt   <= round_cnt + 4'd1;
+                            round_idx_q <= c_use_inv ? (4'd8 - round_cnt)
+                                                     : (round_cnt + 4'd2);
+                        end
+                    end else begin
+                        sub_cnt <= sub_cnt + 3'd1;
                     end
                 end
 
                 ST_WRITE: begin
                     if (write_cnt == 2'd3) begin
                         if (c_mode == 3'b001) begin
-                            chain_reg <= use_inv ? fetched_data : state_reg;
+                            chain_reg <= c_use_inv ? fetched_data : state_reg;
                         end else if (c_mode == 3'b101) begin
                             ctr_reg <= ctr_reg + 64'd1;
                         end

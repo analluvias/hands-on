@@ -1,13 +1,27 @@
 # ============================================================
-# Script de S8-5 - Síntese Lógica (Baseline)
+# Script de S8-7 - Síntese Lógica com correção de timing
 # ============================================================
+# Mudanças vs. S8-5:
+#   - set_svf (comando real) em vez de set_app_var svf
+#   - Remove sh_log_file (o log é capturado pelo tee do Makefile)
+#   - Escapa colchetes em puts (evita erro 'unknown command')
+#   - set_dont_touch com wildcard para a memória parametrizada
+#   - report_constraint com catch (evita erro quando não há violações)
+#   - change_names antes do write (limpa warnings VO-1)
+#   - Exporta também .ddc para inspeção posterior
+# ============================================================
+
+# 0. Setup inicial
 if {![file exists ./syn]} { file mkdir ./syn }
-set_app_var sh_log_file "./syn/dc_shell.log"
-set_app_var svf "./syn/minisoc_top.svf"
 remove_design -all
+
+# 1. SVF para verificação formal (comando, não variável)
+set_svf ./syn/minisoc_top.svf
+
+# 2. Carrega configuração
 source ./scripts/.synopsys_dc.setup
 
-# 3. Analisa o RTL (CAMINHOS DOS BLACKBOXES)
+# 3. Analisa o RTL
 puts "\n============================================================"
 puts "ANALISANDO RTL..."
 puts "============================================================"
@@ -38,29 +52,46 @@ analyze -format sverilog [list \
 elaborate minisoc_top -architecture verilog -library WORK
 link
 
-# PROTEÇÃO DE BLACKBOX (S8-4)
-puts "\n[PROTECAO] Aplicando dont_touch nos Blackboxes..."
-set_dont_touch [get_designs minisoc_memory]
-set_dont_touch [get_designs minisoc_pll_mock]
+# 4. Proteção dos blackboxes (wildcard essencial para a memória)
+puts "\n============================================================"
+puts "APLICANDO DONT_TOUCH NOS BLACKBOXES..."
+puts "============================================================"
+set_dont_touch [get_designs *minisoc_memory*]
+set_dont_touch [get_designs *minisoc_pll_mock*]
 
-# Carrega constraints
+# 5. Constraints (clocks, I/O, CDC e MCPs)
+puts "\n============================================================"
+puts "CARREGANDO SDC..."
+puts "============================================================"
 source ./scripts/constraints.sdc
 
-# SÍNTESE REAL
+# 6. Síntese
 puts "\n============================================================"
 puts "INICIANDO COMPILE_ULTRA..."
 puts "============================================================"
 compile_ultra
 
-# Relatórios
-report_area -hierarchy > ./syn/area_pos.rpt
-report_timing > ./syn/timing_relatorio.rpt
-report_power > ./syn/power.rpt
-report_constraint -all_violators -check_type setup > ./syn/setup_violations.rpt
+# 7. Relatórios
+puts "\n============================================================"
+puts "GERANDO RELATORIOS..."
+puts "============================================================"
+report_area -hierarchy                  > ./syn/area_pos.rpt
+report_timing -max_paths 10             > ./syn/timing_relatorio.rpt
+report_power                            > ./syn/power.rpt
 
-# Exporta netlist
+catch { report_constraint -all_violators -nosplit > ./syn/setup_violations.rpt }
+catch { report_constraint -all_violators -check_type hold -nosplit > ./syn/hold_violations.rpt }
+
+# 8. Limpa nomes (evita warnings VO-1 no write)
+change_names -rules verilog -hierarchy
+
+# 9. Netlist final
 write -format verilog -hierarchy -output ./syn/minisoc_top_syn.v
+write -format ddc     -hierarchy -output ./syn/minisoc_top_syn.ddc
+
+# 10. Fechamento do SVF (recomendado para formal)
+set_svf -off
 
 puts "\n============================================================"
-puts "SÍNTESE CONCLUÍDA COM SUCESSO!"
+puts "SINTESE CONCLUIDA COM SUCESSO!"
 puts "============================================================"
