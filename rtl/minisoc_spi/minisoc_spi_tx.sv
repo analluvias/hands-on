@@ -52,8 +52,9 @@ module minisoc_spi_tx (
             // (Atua como um Set Assíncrono para a lógica abaixo)
             cs_was_falling <= 1'b0;
         end else if (!cs_was_falling) begin
-            // Primeiro negedge com CS baixo = CS falling edge -> load
-            miso_shift_reg <= {8'h00, read_data};
+            // Primeiro negedge com CS baixo = load compensado (1 ciclo mais tarde
+            // que o CS falling; o deslocamento de 1 bit compensa)
+            miso_shift_reg <= {7'h00, read_data, 1'b0};
             cs_was_falling <= 1'b1;
         end else begin
             // negedge spi_sclk com CS baixo -> shift MSB-first
