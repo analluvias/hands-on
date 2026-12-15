@@ -125,6 +125,9 @@ set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/pll_enable_q_reg*]
 set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/pll_div_sel_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/pll_div_sel_q_reg*]
 
+set_multicycle_path 8 -setup -through [get_cells u_spi/u_core/read_data_q_reg*]
+set_multicycle_path 7 -hold  -through [get_cells u_spi/u_core/read_data_q_reg*]
+
 # ------------------------------------------------------------------------------
 # AES chain/ctr/block management (atualizados uma vez por bloco, ~97 ciclos)
 # ------------------------------------------------------------------------------

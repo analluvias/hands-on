@@ -135,6 +135,8 @@ module minisoc_aes_top (
 
     logic done_q, error_q;
     logic is_last_q;                 // NOVO: resultado do comparador de bloco
+    logic en_q0, en_q1, en_q2, en_q3;    // NOVO: enables registrados
+
 
 
     // =========================================================================
@@ -235,10 +237,6 @@ module minisoc_aes_top (
             ctr_reg        <= 64'd0;
             block_idx      <= 9'd0;
             blocks_done_q  <= 9'd0;
-            q0             <= 32'd0;
-            q1             <= 32'd0;
-            q2             <= 32'd0;
-            q3             <= 32'd0;
             state_reg      <= 128'd0;
             round_cnt      <= 4'd0;
             round_idx_q    <= 4'd0;
@@ -301,10 +299,10 @@ module minisoc_aes_top (
                     end else begin
                         sub_cnt <= 3'd0;
                         case (fetch_cnt)
-                            3'd0: begin q0 <= mem_rdata; fetch_cnt <= 3'd1; end
-                            3'd1: begin q1 <= mem_rdata; fetch_cnt <= 3'd2; end
-                            3'd2: begin q2 <= mem_rdata; fetch_cnt <= 3'd3; end
-                            3'd3: begin q3 <= mem_rdata; fetch_cnt <= 3'd4; end
+                            3'd0: fetch_cnt <= 3'd1;
+                            3'd1: fetch_cnt <= 3'd2;
+                            3'd2: fetch_cnt <= 3'd3;
+                            3'd3: fetch_cnt <= 3'd4;
                             3'd4: begin
                                 round_key_q <= dp_round_key;
                                 state       <= ST_FETCH_PREP;
@@ -369,6 +367,39 @@ module minisoc_aes_top (
 
                 default: state <= ST_IDLE;
             endcase
+        end
+    end
+
+
+    // =========================================================================
+    // Fix de timing: enables de captura dos q* pré-registrados (1 ciclo antes)
+    // =========================================================================
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            en_q0 <= 1'b0;
+            en_q1 <= 1'b0;
+            en_q2 <= 1'b0;
+            en_q3 <= 1'b0;
+        end else begin
+            en_q0 <= (state == ST_FETCH) && (sub_cnt == 3'd0) && (fetch_cnt == 3'd0);
+            en_q1 <= (state == ST_FETCH) && (sub_cnt == 3'd0) && (fetch_cnt == 3'd1);
+            en_q2 <= (state == ST_FETCH) && (sub_cnt == 3'd0) && (fetch_cnt == 3'd2);
+            en_q3 <= (state == ST_FETCH) && (sub_cnt == 3'd0) && (fetch_cnt == 3'd3);
+        end
+    end
+
+    // Captura dos q* — só um mux 2:1 na frente do FF
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            q0 <= 32'd0;
+            q1 <= 32'd0;
+            q2 <= 32'd0;
+            q3 <= 32'd0;
+        end else begin
+            if (en_q0) q0 <= mem_rdata;
+            if (en_q1) q1 <= mem_rdata;
+            if (en_q2) q2 <= mem_rdata;
+            if (en_q3) q3 <= mem_rdata;
         end
     end
 
