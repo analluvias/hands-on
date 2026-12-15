@@ -79,9 +79,30 @@ set_false_path -from [get_clocks mem_clk]  -to [get_clocks sys_clk]
 # violação de ~3.23 ns (que na prática, agora, não existe mais).
 set_multicycle_path 8 -setup -to [get_cells u_aes/state_reg_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/state_reg_reg*]
+
+
 set_multicycle_path 8 -setup -to [get_cells u_aes/round_key_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/round_key_q_reg*]
 
+# AES config regs — capturados só no ST_IDLE, usados muito depois
+set_multicycle_path 8 -setup -to [get_cells u_aes/c_key_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/c_key_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/c_iv_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/c_iv_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/c_counter_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/c_counter_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/c_num_blocks_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/c_num_blocks_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/c_mode_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/c_mode_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/c_decrypt_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/c_decrypt_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/c_use_inv_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/c_use_inv_reg*]
+
+# fetch_cnt — o FSM será modificado para 2 ciclos por palavra (ver Fix B)
+set_multicycle_path 2 -setup -to [get_cells u_aes/fetch_cnt_reg*]
+set_multicycle_path 1 -hold  -to [get_cells u_aes/fetch_cnt_reg*]
 # ------------------------------------------------------------------------------
 # SPI register bank (quasi-static — escrita uma vez por frame SPI, 50ns+ idle)
 # ------------------------------------------------------------------------------
