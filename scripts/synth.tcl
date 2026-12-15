@@ -80,7 +80,7 @@ report_timing -max_paths 10             > ./syn/timing_relatorio.rpt
 report_power                            > ./syn/power.rpt
 
 catch { report_constraint -all_violators -nosplit > ./syn/setup_violations.rpt }
-catch { report_constraint -all_violators -check_type hold -nosplit > ./syn/hold_violations.rpt }
+catch { report_timing -delay_type min -max_paths 20 > ./syn/hold_violations.rpt }
 
 # 8. Limpa nomes (evita warnings VO-1 no write)
 change_names -rules verilog -hierarchy

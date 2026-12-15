@@ -1,11 +1,14 @@
 // =============================================================================
-// minisoc_aes_key_exp.sv — versão com S-box pipeline (S8-9, dívida técnica)
+// minisoc_aes_key_exp.sv — S8-9 + split always_ff (reset path fix)
 //
-// Mudança vs. S8-8:
-//   - S-box (combinacional 256:1, ~1.4 ns) agora é registrado em sub_word_q.
-//   - 5 sub-estados por round: WAIT1, WAIT2, SBOX, WAIT3, XOR.
-//   - MCP 6 (dishonest) → MCP 3 (S-box) + MCP 2 (XOR) — ambos honestos.
-//   - Latência: 50 ciclos (era 10). BlockGuide não especifica latência.
+// Mudanças vs. S8-9:
+//   - always_ff separado em control (com async reset) e data (sem reset)
+//   - rk_bank e w_prev saem do always_ff com rst_n → elimina o path
+//     ready_q → sys_rst_n → u_key_exp/rst_n → decode → rk_bank.D
+//   - Path crítico remanescente: state_reg → decode → rk_bank.D (~1.22 ns,
+//     MET com MCP 3, required 1.47)
+//   - Funcionalmente idêntico: rk_bank/w_prev continuam sem reset (valores
+//     garantidos válidos por ready=0 até state==ST_KEY_DONE)
 // =============================================================================
 
 module minisoc_aes_key_exp (
@@ -20,11 +23,11 @@ module minisoc_aes_key_exp (
 
     typedef enum logic [2:0] {
         ST_KEY_IDLE  = 3'd0,
-        ST_KEY_WAIT1 = 3'd1,   // espera w_prev estabilizar (round N)
+        ST_KEY_WAIT1 = 3'd1,
         ST_KEY_WAIT2 = 3'd2,
-        ST_KEY_SBOX  = 3'd3,   // sub_word_q <= S-box(rot(w_prev.cw3))
-        ST_KEY_WAIT3 = 3'd4,   // espera sub_word_q estabilizar
-        ST_KEY_XOR   = 3'd5,   // new_rk = f(w_prev, sub_word_q, rcon) → rk_bank, w_prev
+        ST_KEY_SBOX  = 3'd3,
+        ST_KEY_WAIT3 = 3'd4,
+        ST_KEY_XOR   = 3'd5,
         ST_KEY_DONE  = 3'd6
     } key_exp_state_t;
 
@@ -32,7 +35,7 @@ module minisoc_aes_key_exp (
 
     logic [127:0] rk_bank [0:10];
     logic [127:0] w_prev;
-    logic [31:0]  sub_word_q;    // NOVO: S-box output registrado
+    logic [31:0]  sub_word_q;
     logic [7:0]   rcon;
     logic [3:0]   cnt;
 
@@ -61,6 +64,15 @@ module minisoc_aes_key_exp (
     wire [31:0] nw3 = w_cw3 ^ nw2;
     wire [127:0] new_rk = {nw0, nw1, nw2, nw3};
 
+    // -------------------------------------------------------------------------
+    // CONTROL FSM (com async reset)
+    //
+    // state, cnt, rcon, sub_word_q — todos precisam de reset bem definido:
+    //   - state: ST_KEY_IDLE no reset (FSM não pode começar em X)
+    //   - cnt: 4'd0 (índice válido)
+    //   - rcon: 8'h01 (Rcon[0] para o primeiro round; também re-set em IDLE+start)
+    //   - sub_word_q: 32'd0 (defensivo; após reset não é lido até primeiro SBOX)
+    // -------------------------------------------------------------------------
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state      <= ST_KEY_IDLE;
@@ -71,8 +83,6 @@ module minisoc_aes_key_exp (
             case (state)
                 ST_KEY_IDLE, ST_KEY_DONE: begin
                     if (start) begin
-                        rk_bank[0] <= key_in;
-                        w_prev     <= key_in;
                         rcon       <= 8'h01;
                         cnt        <= 4'd1;
                         state      <= ST_KEY_WAIT1;
@@ -90,9 +100,7 @@ module minisoc_aes_key_exp (
                 ST_KEY_WAIT3: state <= ST_KEY_XOR;
 
                 ST_KEY_XOR: begin
-                    rk_bank[cnt] <= new_rk;
-                    w_prev       <= new_rk;
-                    rcon         <= xtime(rcon);
+                    rcon <= xtime(rcon);
                     if (cnt == 4'd10) begin
                         state <= ST_KEY_DONE;
                     end else begin
@@ -106,7 +114,32 @@ module minisoc_aes_key_exp (
         end
     end
 
-    // Mux 11:1 de round_key (inalterado)
+    // -------------------------------------------------------------------------
+    // DATA BANK: rk_bank e w_prev (SEM async reset, enable só por state)
+    //
+    // Split elimina o path combinacional de rst_n (ready_q) no D-enable.
+    //
+    // Funcionalmente seguro:
+    //   - ready=0 até state==ST_KEY_DONE → downstream não lê rk_bank durante
+    //     reset nem durante preenchimento.
+    //   - Após start em IDLE (ou DONE): rk_bank[0] e w_prev recebem key_in
+    //     no mesmo edge. 50 ciclos de pipeline preenchem rk_bank[1..10] via
+    //     ST_KEY_XOR. Em DONE, todos os 11 round keys estão válidos.
+    //   - Segundo cmd_start (DONE+start): rk_bank[0]/w_prev são sobrescritos;
+    //     rk_bank[1..10] são sobrescritos nos 50 ciclos seguintes antes de
+    //     ready=1 novamente.
+    // -------------------------------------------------------------------------
+    always_ff @(posedge clk) begin
+        if ((state == ST_KEY_IDLE || state == ST_KEY_DONE) && start) begin
+            rk_bank[0] <= key_in;
+            w_prev     <= key_in;
+        end else if (state == ST_KEY_XOR) begin
+            rk_bank[cnt] <= new_rk;
+            w_prev       <= new_rk;
+        end
+    end
+
+    // Mux 11:1 de round_key
     always_comb begin
         case (round_idx)
             4'd0 :   round_key = rk_bank[0];
