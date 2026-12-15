@@ -125,8 +125,13 @@ set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/pll_enable_q_reg*]
 set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/pll_div_sel_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/pll_div_sel_q_reg*]
 
-set_multicycle_path 8 -setup -through [get_cells u_spi/u_core/read_data_q_reg*]
-set_multicycle_path 7 -hold  -through [get_cells u_spi/u_core/read_data_q_reg*]
+# ANTES (errado — -through interpreta como from-Q):
+# set_multicycle_path 8 -setup -through [get_cells u_spi/u_core/read_data_q_reg*]
+# set_multicycle_path 7 -hold  -through [get_cells u_spi/u_core/read_data_q_reg*]
+
+# DEPOIS (correto — -to vai no endpoint D):
+set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/read_data_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/read_data_q_reg*]
 
 # ------------------------------------------------------------------------------
 # AES chain/ctr/block management (atualizados uma vez por bloco, ~97 ciclos)
@@ -151,6 +156,15 @@ set_multicycle_path 4 -setup -to [get_cells u_aes/blocks_done_q_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/blocks_done_q_reg*]
 set_multicycle_path 4 -setup -to [get_cells u_aes/block_idx_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/block_idx_reg*]
+
+# FSM de 3 bits (state_t). NÃO confundir com state_reg_reg (128 bits) acima.
+# Após synth, os nomes ficam:
+#   u_aes/state_reg[0]    (FSM bit 0)
+#   u_aes/state_reg[1]    (FSM bit 1)
+#   u_aes/state_reg[2]    (FSM bit 2)
+#   u_aes/state_reg_reg[0..127]   (AES datapath state)
+set_multicycle_path 8 -setup -to [get_pins u_aes/state_reg\[*\]/D]
+set_multicycle_path 7 -hold  -to [get_pins u_aes/state_reg\[*\]/D]
 
 puts "\n============================================================"
 puts "SDC CARREGADO COM SUCESSO"
