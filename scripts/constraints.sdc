@@ -161,12 +161,11 @@ set_multicycle_path 4 -setup -to [get_cells u_aes/is_last_q_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/is_last_q_reg*]
 
 # FSM principal (3 bits) — pinos exatos, underscore final obrigatório
-set_multicycle_path 8 -setup -to [get_pins u_aes/state_reg_0_/D]
-set_multicycle_path 8 -setup -to [get_pins u_aes/state_reg_1_/D]
-set_multicycle_path 8 -setup -to [get_pins u_aes/state_reg_2_/D]
-set_multicycle_path 7 -hold  -to [get_pins u_aes/state_reg_0_/D]
-set_multicycle_path 7 -hold  -to [get_pins u_aes/state_reg_1_/D]
-set_multicycle_path 7 -hold  -to [get_pins u_aes/state_reg_2_/D]
+set fsm_cells [get_cells -hier -filter "full_name =~ u_aes/state_reg_? && is_sequential_cell == true"]
+foreach_in_collection c $fsm_cells {
+    set_multicycle_path 8 -setup -to $c
+    set_multicycle_path 7 -hold  -to $c
+}
 
 
 # AES control FSM-adjacent registers — todos 1-cycle real mas raros
