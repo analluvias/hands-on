@@ -1,200 +1,112 @@
 // =============================================================================
-// minisoc_aes_key_exp.sv
+// minisoc_aes_key_exp.sv — versão com S-box pipeline (S8-9, dívida técnica)
 //
-// AES-128 Key Expansion — 11 round keys (44 words) em banco de FFs.
-// Conforme Issue #1 e Microarquitetura v1.2 §10.
-//
-// Interface com minisoc_aes_top (§10.4):
-//   - start       : pulso de 1 ciclo em sys_clk, dispara a expansão.
-//   - key_in      : cfg_key (128 bits, quasi-estático durante start).
-//   - round_idx   : 0..10 (selecionado pela FSM §9.5).
-//   - round_key   : mux 11:1 combinacional — sem latência adicional.
-//   - ready       : sobe exatamente 10 ciclos após start; sticky até
-//                   novo start (idempotência em ST_KEY_DONE).
-//
-// Contrato com a FSM (§9.4/§9.5):
-//   ST_FETCH_3      : round_idx = 0  (cipher)   → rk[0]
-//                     round_idx = 10 (InvCipher)→ rk[10]
-//   ST_EXECUTE      : round_idx = cnt+1 (cipher)       → rk[1..10]
-//                     round_idx = 9-cnt (InvCipher)    → rk[9..0]
-//
-// Algoritmo (FIPS-197 §5.2):
-//   rk_bank[0] = key_in
-//   w[i]   = w[i-4] ^ SubWord(RotWord(w[i-1])) ^ Rcon[i/4]
-//   w[i+1] = w[i-3] ^ w[i]
-//   w[i+2] = w[i-2] ^ w[i+1]
-//   w[i+3] = w[i-1] ^ w[i+2]
-//   rk_bank[r] = { w[4r], w[4r+1], w[4r+2], w[4r+3] }
-//
-// Decisões de projeto (§10.8):
-//   - Sem memória compartilhada (1408 FFs internos).
-//   - 4 S-boxes dedicadas em paralelo (não reusa as do datapath).
-//   - Leitura de rk_bank via mux 11:1 combinacional.
-//   - Sem escrita parcial: os 11 round keys são sempre regravados.
-//   - rk_bank e w_prev NÃO têm reset (custo de 1408+128 FFs).
-//     ready=0 em reset garante que valores inválidos nunca são lidos.
+// Mudança vs. S8-8:
+//   - S-box (combinacional 256:1, ~1.4 ns) agora é registrado em sub_word_q.
+//   - 5 sub-estados por round: WAIT1, WAIT2, SBOX, WAIT3, XOR.
+//   - MCP 6 (dishonest) → MCP 3 (S-box) + MCP 2 (XOR) — ambos honestos.
+//   - Latência: 50 ciclos (era 10). BlockGuide não especifica latência.
 // =============================================================================
 
 module minisoc_aes_key_exp (
-    input  logic          clk,        // sys_clk
-    input  logic          rst_n,      // sys_rst_n (ativo baixo, assíncrono)
-    input  logic          start,      // pulso de 1 ciclo
-    input  logic [127:0]  key_in,     // cfg_key -> computado combinacionalmente durante o próprio ciclo de start a partir de key_in (em vez de esperar w_prev ser carregado primeiro). 
-    input  logic [3:0]    round_idx,  // 0..10 (selecionado pela FSM)
-    output logic [127:0]  round_key,  // rk[round_idx] (combinacional)
-    output logic          ready       // 1 quando rk_bank[0..10] válidos
+    input  logic          clk,
+    input  logic          rst_n,
+    input  logic          start,
+    input  logic [127:0]  key_in,
+    input  logic [3:0]    round_idx,
+    output logic [127:0]  round_key,
+    output logic          ready
 );
 
-    // -------------------------------------------------------------------------
-    // FSM interna (§10.6)
-    // -------------------------------------------------------------------------
-    typedef enum logic [1:0] {
-        ST_KEY_IDLE = 2'b00,   // aguarda start; ready=0
-        ST_KEY_RUN  = 2'b01,   // computa rk[cnt], cnt=2..10
-        ST_KEY_DONE = 2'b10    // ready=1; idempotente em novo start
+    typedef enum logic [2:0] {
+        ST_KEY_IDLE  = 3'd0,
+        ST_KEY_WAIT1 = 3'd1,   // espera w_prev estabilizar (round N)
+        ST_KEY_WAIT2 = 3'd2,
+        ST_KEY_SBOX  = 3'd3,   // sub_word_q <= S-box(rot(w_prev.cw3))
+        ST_KEY_WAIT3 = 3'd4,   // espera sub_word_q estabilizar
+        ST_KEY_XOR   = 3'd5,   // new_rk = f(w_prev, sub_word_q, rcon) → rk_bank, w_prev
+        ST_KEY_DONE  = 3'd6
     } key_exp_state_t;
 
     key_exp_state_t state;
 
-    // -------------------------------------------------------------------------
-    // Registradores (§10.5)
-    // -------------------------------------------------------------------------
-    logic [127:0] rk_bank [0:10];  // 11 round keys × 128 bits = 1408 FFs
-    logic [127:0] w_prev;          // últimas 4 words (w[i-4..i-1])
-    logic [7:0]   rcon;            // Rcon corrente (0x01..0x36)
-    logic [3:0]   cnt;             // índice do round key a ser produzido (2..10)
+    logic [127:0] rk_bank [0:10];
+    logic [127:0] w_prev;
+    logic [31:0]  sub_word_q;    // NOVO: S-box output registrado
+    logic [7:0]   rcon;
+    logic [3:0]   cnt;
 
-    // -------------------------------------------------------------------------
-    // xtime: multiplicação por {02} em GF(2^8) — usado no encadeamento de Rcon
-    // -------------------------------------------------------------------------
     function automatic logic [7:0] xtime(input logic [7:0] b);
         return b[7] ? ((b << 1) ^ 8'h1B) : (b << 1);
     endfunction
 
-    // -------------------------------------------------------------------------
-    // Muxes de entrada da iteração corrente
-    //
-    // Nos ciclos de START (IDLE ou DONE com start=1) a primeira iteração é
-    // feita diretamente sobre key_in. Isso permite que rk[1] esteja pronto já
-    // no fim do ciclo de START, garantindo que ready suba exatamente 10 ciclos
-    // após o pulso (ver truque de timing no comentário do módulo).
-    //
-    // Nos ciclos de RUN, w_prev contém {w[i-4..i-1]} e rcon o Rcon corrente.
-    // -------------------------------------------------------------------------
-    wire in_first_iter = (state != ST_KEY_RUN);
+    // S-box comb (lê w_prev, capturado no ST_KEY_SBOX)
+    wire [31:0] w_cw3   = w_prev[31:0];
+    wire [31:0] rot_cw3 = {w_cw3[23:0], w_cw3[31:24]};
+    wire [7:0]  sb0, sb1, sb2, sb3;
+    minisoc_aes_sbox u_sb0 (.in(rot_cw3[31:24]), .out(sb0));
+    minisoc_aes_sbox u_sb1 (.in(rot_cw3[23:16]), .out(sb1));
+    minisoc_aes_sbox u_sb2 (.in(rot_cw3[15: 8]), .out(sb2));
+    minisoc_aes_sbox u_sb3 (.in(rot_cw3[ 7: 0]), .out(sb3));
+    wire [31:0] sub_word_comb = {sb0, sb1, sb2, sb3};
 
-    wire [127:0] cur_words  = in_first_iter ? key_in : w_prev;
-    wire [7:0]   rcon_active = in_first_iter ? 8'h01  : rcon;
-
-    // Decomposição nas 4 words de 32 bits
-    wire [31:0] cw0 = cur_words[127:96];
-    wire [31:0] cw1 = cur_words[ 95:64];
-    wire [31:0] cw2 = cur_words[ 63:32];
-    wire [31:0] cw3 = cur_words[ 31: 0];
-
-    // -------------------------------------------------------------------------
-    // RotWord(cw3): rotação de 1 byte à esquerda
-    // -------------------------------------------------------------------------
-    wire [31:0] rot_cw3 = {cw3[23:0], cw3[31:24]};
-
-    // -------------------------------------------------------------------------
-    // SubWord via 4 S-boxes dedicadas em paralelo (§10.8.2)
-    // Não reusa as S-boxes do datapath — evita mux no caminho crítico
-    // do SubBytes.
-    // -------------------------------------------------------------------------
-    wire [7:0] sb0, sb1, sb2, sb3;
-    minisoc_aes_sbox u_kexp_sbox_0 (.in(rot_cw3[31:24]), .out(sb0));
-    minisoc_aes_sbox u_kexp_sbox_1 (.in(rot_cw3[23:16]), .out(sb1));
-    minisoc_aes_sbox u_kexp_sbox_2 (.in(rot_cw3[15: 8]), .out(sb2));
-    minisoc_aes_sbox u_kexp_sbox_3 (.in(rot_cw3[ 7: 0]), .out(sb3));
-
-    wire [31:0] sub_word = {sb0, sb1, sb2, sb3};
-
-    // Rcon aplicado ao byte mais significativo da word (FIPS-197 §5.2)
-    wire [31:0] rcon_word = {rcon_active, 24'h00_0000};
-
-    // -------------------------------------------------------------------------
-    // Nova round key (4 words), FIPS-197 §5.2
-    // -------------------------------------------------------------------------
-    wire [31:0] nw0 = cw0 ^ sub_word ^ rcon_word;
-    wire [31:0] nw1 = cw1 ^ nw0;
-    wire [31:0] nw2 = cw2 ^ nw1;
-    wire [31:0] nw3 = cw3 ^ nw2;
-
+    // XOR tree (lê sub_word_q, capturado no ST_KEY_XOR)
+    wire [31:0] w_cw0 = w_prev[127:96];
+    wire [31:0] w_cw1 = w_prev[95:64];
+    wire [31:0] w_cw2 = w_prev[63:32];
+    wire [31:0] rcon_word = {rcon, 24'h0};
+    wire [31:0] nw0 = w_cw0 ^ sub_word_q ^ rcon_word;
+    wire [31:0] nw1 = w_cw1 ^ nw0;
+    wire [31:0] nw2 = w_cw2 ^ nw1;
+    wire [31:0] nw3 = w_cw3 ^ nw2;
     wire [127:0] new_rk = {nw0, nw1, nw2, nw3};
 
-    // -------------------------------------------------------------------------
-    // Lógica sequencial
-    // -------------------------------------------------------------------------
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            state <= ST_KEY_IDLE;
-            cnt   <= 4'd0;
-            rcon  <= 8'h01;              // Rcon[1] no reset
-            // rk_bank e w_prev ficam sem reset (estado indeterminado),
-            // conforme §10.8.5. ready=0 em IDLE garante que nunca são lidos.
+            state      <= ST_KEY_IDLE;
+            cnt        <= 4'd0;
+            rcon       <= 8'h01;
+            sub_word_q <= 32'd0;
         end else begin
             case (state)
-
-                // ---------------------------------------------------------
-                // ST_KEY_IDLE: aguarda start. No pulso, executa a 1ª
-                // iteração diretamente sobre key_in (ver muxes acima),
-                // carregando rk[0] e rk[1] no mesmo ciclo.
-                // ---------------------------------------------------------
-                ST_KEY_IDLE: begin
-                    if (start) begin
-                        rk_bank[0] <= key_in;              // rk[0] = K
-                        rk_bank[1] <= new_rk;              // rk[1] (comb. de key_in)
-                        w_prev     <= new_rk;
-                        rcon       <= xtime(rcon_active);  // 0x02
-                        cnt        <= 4'd2;
-                        state      <= ST_KEY_RUN;
-                    end
-                end
-
-                // ---------------------------------------------------------
-                // ST_KEY_RUN: uma iteração por ciclo, produzindo rk[cnt].
-                // cnt=2..10 → 9 ciclos. Somados ao ciclo de start, fecham
-                // os 10 ciclos de latência exigidos.
-                // ---------------------------------------------------------
-                ST_KEY_RUN: begin
-                    rk_bank[cnt] <= new_rk;
-                    w_prev       <= new_rk;
-                    rcon         <= xtime(rcon_active);
-                    if (cnt == 4'd10) begin
-                        state <= ST_KEY_DONE;             // rk[10] gravado
-                    end else begin
-                        cnt   <= cnt + 4'd1;
-                    end
-                end
-
-                // ---------------------------------------------------------
-                // ST_KEY_DONE: ready=1 (combinacional). Idempotente:
-                // novo start regenera o banco do zero (§10.8.4).
-                // ---------------------------------------------------------
-                ST_KEY_DONE: begin
+                ST_KEY_IDLE, ST_KEY_DONE: begin
                     if (start) begin
                         rk_bank[0] <= key_in;
-                        rk_bank[1] <= new_rk;              // recomp. de key_in
-                        w_prev     <= new_rk;
-                        rcon       <= xtime(rcon_active);  // 0x02
-                        cnt        <= 4'd2;
-                        state      <= ST_KEY_RUN;
+                        w_prev     <= key_in;
+                        rcon       <= 8'h01;
+                        cnt        <= 4'd1;
+                        state      <= ST_KEY_WAIT1;
+                    end
+                end
+
+                ST_KEY_WAIT1: state <= ST_KEY_WAIT2;
+                ST_KEY_WAIT2: state <= ST_KEY_SBOX;
+
+                ST_KEY_SBOX: begin
+                    sub_word_q <= sub_word_comb;
+                    state      <= ST_KEY_WAIT3;
+                end
+
+                ST_KEY_WAIT3: state <= ST_KEY_XOR;
+
+                ST_KEY_XOR: begin
+                    rk_bank[cnt] <= new_rk;
+                    w_prev       <= new_rk;
+                    rcon         <= xtime(rcon);
+                    if (cnt == 4'd10) begin
+                        state <= ST_KEY_DONE;
+                    end else begin
+                        cnt   <= cnt + 4'd1;
+                        state <= ST_KEY_WAIT1;
                     end
                 end
 
                 default: state <= ST_KEY_IDLE;
-
             endcase
         end
     end
 
-    // -------------------------------------------------------------------------
-    // round_key: mux 11:1 combinacional (§10.4)
-    //
-    // Sem latência: a FSM apresenta round_idx e lê o valor no mesmo ciclo.
-    // round_idx ∈ {0..10}; valores 11..15 são protegidos por default.
-    // -------------------------------------------------------------------------
+    // Mux 11:1 de round_key (inalterado)
     always_comb begin
         case (round_idx)
             4'd0 :   round_key = rk_bank[0];
@@ -208,18 +120,10 @@ module minisoc_aes_key_exp (
             4'd8 :   round_key = rk_bank[8];
             4'd9 :   round_key = rk_bank[9];
             4'd10:   round_key = rk_bank[10];
-            default: round_key = rk_bank[0];           // proteção (não deve ocorrer)
+            default: round_key = rk_bank[0];
         endcase
     end
 
-    // -------------------------------------------------------------------------
-    // ready: combinacional a partir do estado
-    //
-    // Deve subir 10 ciclos após start e permanecer sticky até novo start.
-    // Como ready=1 só em ST_KEY_DONE, e este estado é atingido no fim do
-    // 10º ciclo pós-start, ready=1 é observado pelo FSM externo exatamente
-    // 10 ciclos após o pulso (ver diagrama no cabeçalho).
-    // -------------------------------------------------------------------------
     assign ready = (state == ST_KEY_DONE);
 
 endmodule
