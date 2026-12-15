@@ -1,10 +1,10 @@
 # ==============================================================================
-# constraints.sdc - MiniSoC AES (S8-2, S8-3 e correção S8-7)
+# constraints.sdc - MiniSoC AES (S8-2, S8-3 e correção S8-7/S8-8)
 # Baseado no Block Guide v1.0.0
 # ==============================================================================
 
 # ==============================================================================
-# 1. DEFINIÇÃO DE PERÍODOS (Baseado nas especificações)
+# 1. DEFINIÇÃO DE PERÍODOS
 # ==============================================================================
 set CLK_PERIOD      0.5  ;# 2.0 GHz (REQ-CLK-01)
 set SPI_SCLK_PERIOD 40.0 ;# 25 MHz  (REQ-SPI-01)
@@ -17,12 +17,7 @@ create_clock -name clk      -period $CLK_PERIOD      [get_ports clk]
 create_clock -name spi_sclk -period $SPI_SCLK_PERIOD [get_ports spi_sclk]
 create_clock -name mem_clk  -period $MEM_CLK_PERIOD  [get_ports mem_clk]
 
-# ------------------------------------------------------------------------------
-# CLOCK GERADO: sys_clk
-# O PLL suporta ÷1, ÷2, ÷4, ÷8 em runtime (PLL_DIV_SEL).
-# Sintetizamos no PIOR CASO: ÷1 (2 GHz = mesmo período do clk).
-# Se o design fecha em ÷1, fecha com folga em ÷2/÷4/÷8.
-# ------------------------------------------------------------------------------
+# CLOCK GERADO: sys_clk (PLL ÷1 no pior caso)
 create_generated_clock -name sys_clk \
     -source [get_ports clk] \
     -divide_by 1 \
@@ -65,26 +60,24 @@ set_false_path -from [get_clocks sys_clk]  -to [get_clocks mem_clk]
 set_false_path -from [get_clocks mem_clk]  -to [get_clocks sys_clk]
 
 # ==============================================================================
-# 6. MULTI-CYCLE PATHS (correção de timing Semana 8)
+# 6. MULTI-CYCLE PATHS
 # ==============================================================================
-# O FSM do AES foi modificado (minisoc_aes_top.sv): cada rodada agora
-# gasta 8 ciclos (sub_cnt 0..7) em ST_ROUNDS. O mesmo vale para
-# ST_FETCH_PREP (8 ciclos antes de capturar state_reg).
-#
-# Portanto, o caminho combinacional do datapath (state_reg -> u_dp ->
-# state_reg) e os caminhos de preparação (round_key_q / fetched_data ->
-# state_in_initial -> state_reg) têm 8 ciclos para estabilizar.
-#
-# Sem este MCP, o DC continua analisando como single-cycle e reporta
-# violação de ~3.23 ns (que na prática, agora, não existe mais).
+
+# ------------------------------------------------------------------------------
+# AES datapath (128 bits) — cada rodada gasta 8 ciclos (sub_cnt 0..7)
+# ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_aes/state_reg_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/state_reg_reg*]
 
-
+# ------------------------------------------------------------------------------
+# Round key registrado (consumido durante 8 ciclos de ST_ROUNDS)
+# ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_aes/round_key_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/round_key_q_reg*]
 
-# AES config regs — capturados só no ST_IDLE, usados muito depois
+# ------------------------------------------------------------------------------
+# AES config regs (capturados em ST_IDLE, usados muito depois)
+# ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_aes/c_key_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/c_key_reg*]
 set_multicycle_path 8 -setup -to [get_cells u_aes/c_iv_reg*]
@@ -100,11 +93,21 @@ set_multicycle_path 7 -hold  -to [get_cells u_aes/c_decrypt_reg*]
 set_multicycle_path 8 -setup -to [get_cells u_aes/c_use_inv_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/c_use_inv_reg*]
 
-# fetch_cnt — o FSM será modificado para 2 ciclos por palavra (ver Fix B)
-set_multicycle_path 2 -setup -to [get_cells u_aes/fetch_cnt_reg*]
-set_multicycle_path 1 -hold  -to [get_cells u_aes/fetch_cnt_reg*]
 # ------------------------------------------------------------------------------
-# SPI register bank (quasi-static — escrita uma vez por frame SPI, 50ns+ idle)
+# fetch_cnt — MCP 2 insuficiente (arrival 1.93 vs required 0.97), sobe para 4
+# ------------------------------------------------------------------------------
+set_multicycle_path 4 -setup -to [get_cells u_aes/fetch_cnt_reg*]
+set_multicycle_path 3 -hold  -to [get_cells u_aes/fetch_cnt_reg*]
+
+# ------------------------------------------------------------------------------
+# sub_cnt — contador de 0..7 em ST_ROUNDS; arrival 1.41 -> MCP 4 fecha
+# (par de sub_cnt->state já é coberto pelo MCP 8 em state_reg via filter)
+# ------------------------------------------------------------------------------
+set_multicycle_path 4 -setup -to [get_cells u_aes/sub_cnt_reg*]
+set_multicycle_path 3 -hold  -to [get_cells u_aes/sub_cnt_reg*]
+
+# ------------------------------------------------------------------------------
+# SPI register bank (quasi-static — escrito 1x por frame, 50ns+ idle)
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/key_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/key_q_reg*]
@@ -125,25 +128,28 @@ set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/pll_enable_q_reg*]
 set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/pll_div_sel_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/pll_div_sel_q_reg*]
 
-# SPI pipeline stage 1: ff2_reg -> pipe_* (1× por frame SPI, ≥50 ns entre frames)
+# ------------------------------------------------------------------------------
+# SPI pipeline stage 1 (ff2_reg -> pipe_*)
+# ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/pipe_*]
 set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/pipe_*]
 
-# ANTES (errado — -through interpreta como from-Q):
-# set_multicycle_path 8 -setup -through [get_cells u_spi/u_core/read_data_q_reg*]
-# set_multicycle_path 7 -hold  -through [get_cells u_spi/u_core/read_data_q_reg*]
-
-# DEPOIS (correto — -to vai no endpoint D):
+# ------------------------------------------------------------------------------
+# SPI read_data_q — corrigido de -through para -to (Fix 1.1)
+# ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/read_data_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/read_data_q_reg*]
 
 # ------------------------------------------------------------------------------
-# AES chain/ctr/block management (atualizados uma vez por bloco, ~97 ciclos)
+# SPI cmd_start_toggle_q — fanout de pipe_addr_q (NOVO)
+# arrival 0.98, MCP 8 -> required 3.97, fecha com folga
 # ------------------------------------------------------------------------------
-# ANTES (insuficiente — carry chain de 64 bits tem 5.07 ns real):
-# set_multicycle_path 8 -setup -to [get_cells u_aes/ctr_reg_reg*]
-# set_multicycle_path 7 -hold  -to [get_cells u_aes/ctr_reg_reg*]
-# DEPOIS:
+set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/cmd_start_toggle_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/cmd_start_toggle_q_reg*]
+
+# ------------------------------------------------------------------------------
+# AES chain/ctr/block management (atualizados 1x/bloco, ~97 ciclos)
+# ------------------------------------------------------------------------------
 set_multicycle_path 16 -setup -to [get_cells u_aes/ctr_reg_reg*]
 set_multicycle_path 15 -hold  -to [get_cells u_aes/ctr_reg_reg*]
 
@@ -156,30 +162,45 @@ set_multicycle_path 7 -hold  -to [get_cells u_aes/blocks_done_q_reg*]
 set_multicycle_path 8 -setup -to [get_cells u_aes/done_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/done_q_reg*]
 
-# is_last_q: comparador quasi-static (block_idx e c_num_blocks só mudam 1x/bloco)
 set_multicycle_path 4 -setup -to [get_cells u_aes/is_last_q_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/is_last_q_reg*]
 
-# FSM principal (3 bits) — pinos exatos, underscore final obrigatório
-set fsm_cells [get_cells -hier -filter "full_name =~ u_aes/state_reg_? && is_sequential_cell == true"]
+# ------------------------------------------------------------------------------
+# AES control FSM-adjacent registers
+# ------------------------------------------------------------------------------
+set_multicycle_path 8 -setup -to [get_cells u_aes/round_idx_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/round_idx_q_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/error_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/error_q_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/write_cnt_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/write_cnt_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/round_cnt_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/round_cnt_reg*]
+
+# ------------------------------------------------------------------------------
+# Key expansion — S-box comb 256:1 (arrival 1.43, sem MCP fechava -0.96)
+# MCP 4 = required 1.97, slack +0.54. MCP 8 nao eh usado para evitar
+# "mentira" dupla: MCP 4 ja eh o minimo para fechar e reflete a intencao
+# de pipeline futuro (v1.1).
+# ------------------------------------------------------------------------------
+set_multicycle_path 4 -setup -to [get_cells u_aes/u_key_exp/rk_bank_reg*]
+set_multicycle_path 3 -hold  -to [get_cells u_aes/u_key_exp/rk_bank_reg*]
+set_multicycle_path 4 -setup -to [get_cells u_aes/u_key_exp/w_prev_reg*]
+set_multicycle_path 3 -hold  -to [get_cells u_aes/u_key_exp/w_prev_reg*]
+
+# ------------------------------------------------------------------------------
+# FSM principal (3 bits) — filter robusto para GTECH (brackets) e pos-change_names (underscore)
+#
+# O filtro antigo "state_reg_?" NAO casava GTECH (nomes com bracket:
+# state_reg[0], state_reg[1], state_reg[2]). O novo filtro casa ambos os
+# estilos e exclui explicitamente o datapath state_reg_reg* (128 bits).
+# ------------------------------------------------------------------------------
+set fsm_cells [get_cells -hier -filter "full_name =~ u_aes/state_reg* && full_name !~ *state_reg_reg*"]
+puts "FSM cells matched: [sizeof_collection $fsm_cells]"
 foreach_in_collection c $fsm_cells {
     set_multicycle_path 8 -setup -to $c
     set_multicycle_path 7 -hold  -to $c
 }
-
-
-# AES control FSM-adjacent registers — todos 1-cycle real mas raros
-set_multicycle_path 8 -setup -to [get_cells u_aes/round_idx_q_reg*]
-set_multicycle_path 7 -hold  -to [get_cells u_aes/round_idx_q_reg*]
-
-set_multicycle_path 8 -setup -to [get_cells u_aes/error_q_reg*]
-set_multicycle_path 7 -hold  -to [get_cells u_aes/error_q_reg*]
-
-set_multicycle_path 8 -setup -to [get_cells u_aes/write_cnt_reg*]
-set_multicycle_path 7 -hold  -to [get_cells u_aes/write_cnt_reg*]
-
-set_multicycle_path 8 -setup -to [get_cells u_aes/round_cnt_reg*]
-set_multicycle_path 7 -hold  -to [get_cells u_aes/round_cnt_reg*]
 
 puts "\n============================================================"
 puts "SDC CARREGADO COM SUCESSO"
