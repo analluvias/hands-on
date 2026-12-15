@@ -125,9 +125,10 @@ module minisoc_aes_top (
 
     typedef enum logic [3:0] {
         ST_IDLE,
-        ST_VALIDATE_1,      // NOVO: wait 1 (c_num_blocks stabiliza)
-        ST_VALIDATE_2,      // NOVO: captura cfg_valid_q
-        ST_VALIDATE_3,      // NOVO: decide com cfg_valid_q
+        ST_VALIDATE_1,
+        ST_VALIDATE_2,
+        ST_VALIDATE_3,
+        ST_VALIDATE_4,        // NOVO: 1 ciclo extra antes de key_start
         ST_KEY_START,
         ST_KEY_WAIT,
         ST_FETCH,
@@ -288,6 +289,11 @@ module minisoc_aes_top (
                 end
 
                 ST_VALIDATE_3: begin
+                    state <= ST_VALIDATE_4;          // só espera 1 ciclo
+                end
+
+                ST_VALIDATE_4: begin
+                    // Lógica antiga do ST_VALIDATE_3 (usa cfg_valid_q)
                     if (cfg_valid_q) begin
                         chain_reg <= c_iv;
                         ctr_reg   <= c_counter;
