@@ -120,13 +120,18 @@ module minisoc_aes_top (
     logic [1:0]   write_cnt;
     logic [2:0]   sub_cnt;           // NOVO: sub-contador 0..7
 
-    typedef enum logic [2:0] {
+    logic        cfg_valid_q;       // NOVO: cfg_valid registrado
+    logic [8:0]  blocks_remaining;  // NOVO: countdown para is_last_q
+
+    typedef enum logic [3:0] {
         ST_IDLE,
-        ST_VALIDATE,
+        ST_VALIDATE_1,      // NOVO: wait 1 (c_num_blocks stabiliza)
+        ST_VALIDATE_2,      // NOVO: captura cfg_valid_q
+        ST_VALIDATE_3,      // NOVO: decide com cfg_valid_q
         ST_KEY_START,
         ST_KEY_WAIT,
         ST_FETCH,
-        ST_FETCH_PREP,               // NOVO
+        ST_FETCH_PREP,
         ST_ROUNDS,
         ST_WRITE
     } state_t;
@@ -248,6 +253,8 @@ module minisoc_aes_top (
             done_q         <= 1'b0;
             error_q        <= 1'b0;
             is_last_q     <= 1'b0;       // NOVO
+            cfg_valid_q      <= 1'b0;
+            blocks_remaining <= 9'd0;
 
         end else begin
             key_start <= 1'b0;
@@ -255,30 +262,41 @@ module minisoc_aes_top (
             case (state)
                 ST_IDLE: begin
                     if (cmd_start_sync) begin
-                        c_key         <= key_s2;
-                        c_iv          <= iv_s2;
-                        c_counter     <= ctr_s2;
-                        c_num_blocks  <= nb_s2;
-                        c_mode        <= mode_s2;
-                        c_decrypt     <= dec_s2;
-                        c_use_inv     <= dec_s2 && (mode_s2 != 3'b101);
-                        done_q        <= 1'b0;
-                        error_q       <= 1'b0;
-                        state         <= ST_VALIDATE;
+                        c_key          <= key_s2;
+                        c_iv           <= iv_s2;
+                        c_counter      <= ctr_s2;
+                        c_num_blocks   <= nb_s2;
+                        c_mode         <= mode_s2;
+                        c_decrypt      <= dec_s2;
+                        c_use_inv      <= dec_s2 && (mode_s2 != 3'b101);
+                        done_q         <= 1'b0;
+                        error_q        <= 1'b0;
+                        blocks_remaining <= nb_s2;      // NOVO: countdown começa aqui
+                        state          <= ST_VALIDATE_1;
                     end
                 end
 
-                ST_VALIDATE: begin
+                // NOVO: 2 wait cycles para cfg_valid (path c_num_blocks→cfg_valid é 0.86 ns)
+                ST_VALIDATE_1: begin
                     blocks_done_q <= 9'd0;
-                    if (cfg_valid) begin
+                    state         <= ST_VALIDATE_2;
+                end
+
+                ST_VALIDATE_2: begin
+                    cfg_valid_q <= cfg_valid;           // captura comb
+                    state       <= ST_VALIDATE_3;
+                end
+
+                ST_VALIDATE_3: begin
+                    if (cfg_valid_q) begin
                         chain_reg <= c_iv;
                         ctr_reg   <= c_counter;
                         block_idx <= 9'd0;
                         key_start <= 1'b1;
                         state     <= ST_KEY_START;
                     end else begin
-                        error_q   <= 1'b1;
-                        state     <= ST_IDLE;
+                        error_q <= 1'b1;
+                        state   <= ST_IDLE;
                     end
                 end
 
@@ -330,12 +348,12 @@ module minisoc_aes_top (
                         sub_cnt   <= 3'd0;
                         if (round_cnt == 4'd9) begin
                             write_cnt <= 2'd0;
-                            is_last_q <= ((block_idx + 9'd1) == c_num_blocks);   // NOVO
+                            is_last_q <= (blocks_remaining == 9'd1);   // ← MUDOU: comparador simples
                             state     <= ST_WRITE;
                         end else begin
                             round_cnt   <= round_cnt + 4'd1;
                             round_idx_q <= c_use_inv ? (4'd8 - round_cnt)
-                                                     : (round_cnt + 4'd2);
+                                                    : (round_cnt + 4'd2);
                         end
                     end else begin
                         sub_cnt <= sub_cnt + 3'd1;
@@ -352,13 +370,14 @@ module minisoc_aes_top (
 
                         blocks_done_q <= block_idx + 9'd1;
 
-                        if (is_last_q) begin              // ← substituiu o comparador
+                        if (is_last_q) begin
                             done_q <= 1'b1;
                             state  <= ST_IDLE;
                         end else begin
-                            block_idx <= block_idx + 9'd1;
-                            fetch_cnt <= 3'd0;
-                            state     <= ST_FETCH;
+                            block_idx        <= block_idx + 9'd1;
+                            blocks_remaining <= blocks_remaining - 9'd1;   // ← NOVO
+                            fetch_cnt        <= 3'd0;
+                            state            <= ST_FETCH;
                         end
                     end else begin
                         write_cnt <= write_cnt + 2'd1;

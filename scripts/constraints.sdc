@@ -257,19 +257,14 @@ set_multicycle_path 7 -hold  -to [get_cells u_aes/blocks_done_q_reg*]
 set_multicycle_path 8 -setup -to [get_cells u_aes/done_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/done_q_reg*]
 
-# ------------------------------------------------------------------------------
-# is_last_q — MCP 6 (era 4 na iteração anterior, insuficiente)
-#
-# Relatório 10:55: is_last_q_reg/D arrival 2.19 vs required 1.97 (MCP 4)
-# -> slack -0.21. MCP 6 -> required 2.97 -> slack +0.78.
-#
-# DÍVIDA TÉCNICA: comparador comb (block_idx == c_num_blocks). 1-cycle real
-# mas block_idx e c_num_blocks só mudam 1x por bloco (~97 ciclos). Gate-level:
-# o comparador pode capturar valor errado se setup violar, mas na prática a
-# janela de estabilização é de ~97 ciclos. v1.1: registrar comparação.
-# ------------------------------------------------------------------------------
-set_multicycle_path 6 -setup -to [get_cells u_aes/is_last_q_reg*]
-set_multicycle_path 5 -hold  -to [get_cells u_aes/is_last_q_reg*]
+
+# ANTES (MCP 6 dishonest — comparador 9-bit em 1 ciclo):
+# set_multicycle_path 6 -setup -to [get_cells u_aes/is_last_q_reg*]
+# set_multicycle_path 5 -hold  -to [get_cells u_aes/is_last_q_reg*]
+
+# DEPOIS (comparador ==1, ~0.4 ns, 1 ciclo):
+set_multicycle_path 1 -setup -to [get_cells u_aes/is_last_q_reg*]
+# hold: default (0) já é 0.5 ns
 
 # ------------------------------------------------------------------------------
 # AES control FSM-adjacent registers
@@ -292,19 +287,12 @@ set_multicycle_path 7 -hold  -to [get_cells u_aes/write_cnt_reg*]
 set_multicycle_path 8 -setup -to [get_cells u_aes/round_cnt_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/round_cnt_reg*]
 
-# ------------------------------------------------------------------------------
-# AES key_start — fanout de c_num_blocks via cfg_valid
-#
-# Relatório 10:55: key_start_reg/D arrival 0.86 vs required 0.47 -> slack -0.39.
-# MCP 8 -> required 3.97 -> slack +3.11.
-#
-# DÍVIDA TÉCNICA: key_start é pulse 1x por bloco (~97 ciclos). Gate-level:
-# o path c_num_blocks -> cfg_valid (comparador 9-bit + 3-bit mode) -> mux ->
-# key_start pode capturar valor errado se setup violar. v1.1: Fix B
-# (ST_VALIDATE_2 + cfg_valid_q registrado) elimina o path de 1 ciclo.
-# ------------------------------------------------------------------------------
-set_multicycle_path 8 -setup -to [get_cells u_aes/key_start_reg*]
-set_multicycle_path 7 -hold  -to [get_cells u_aes/key_start_reg*]
+# REMOVER:
+# set_multicycle_path 8 -setup -to [get_cells u_aes/key_start_reg*]
+# set_multicycle_path 7 -hold  -to [get_cells u_aes/key_start_reg*]
+
+# DEPOIS: key_start tem path 1-cycle real a partir de cfg_valid_q.
+# O MCP 8 era dishonest; agora deve fechar sem MCP (1 cycle, ~0.4 ns).
 
 # ------------------------------------------------------------------------------
 # AES enable regs (en_q0..en_q3) — fanout de state_reg e fetch_cnt
@@ -373,46 +361,46 @@ set_multicycle_path 7 -hold  -to [get_cells u_aes/u_key_exp/rcon_reg*]
 set_multicycle_path 8 -setup -to [get_cells u_aes/u_key_exp/cnt_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/u_key_exp/cnt_reg*]
 
-# ------------------------------------------------------------------------------
-# Key expansion — MCP 6 em rk_bank/w_prev (era MCP 4, insuficiente)
-#
-# Relatório 10:55: rk_bank_reg[0][29]/D arrival 2.12 vs required 1.97 (MCP 4)
-# -> slack -0.15. MCP 6 -> required 2.97 -> slack +0.85.
-#
-# DÍVIDA TÉCNICA: ST_KEY_RUN faz 1 round key por ciclo (S-box comb 256:1
-# alimenta o XOR com w_prev no mesmo ciclo). MCP 6 é "mentira" — em gate-level,
-# o banco de round keys pode capturar valor errado se o S-box não estabilizar
-# em 1 ciclo. v1.1: pipeline do S-box (+128 FFs registrando sbox_out,
-# +1 ciclo por round, +10 ciclos totais na key expansion).
-# ------------------------------------------------------------------------------
-set_multicycle_path 6 -setup -to [get_cells u_aes/u_key_exp/rk_bank_reg*]
-set_multicycle_path 5 -hold  -to [get_cells u_aes/u_key_exp/rk_bank_reg*]
-set_multicycle_path 6 -setup -to [get_cells u_aes/u_key_exp/w_prev_reg*]
-set_multicycle_path 5 -hold  -to [get_cells u_aes/u_key_exp/w_prev_reg*]
+# ANTES (MCP 6 dishonest — S-box 256:1 em 1 ciclo):
+# set_multicycle_path 6 -setup -to [get_cells u_aes/u_key_exp/rk_bank_reg*]
+# set_multicycle_path 5 -hold  -to [get_cells u_aes/u_key_exp/rk_bank_reg*]
+# set_multicycle_path 6 -setup -to [get_cells u_aes/u_key_exp/w_prev_reg*]
+# set_multicycle_path 5 -hold  -to [get_cells u_aes/u_key_exp/w_prev_reg*]
 
-# ------------------------------------------------------------------------------
-# FSM principal (3 bits) — filter robusto para GTECH (brackets) e
-# pós-change_names (underscore)
-#
-# Histórico de bugs:
-#   - Wildcard `state_reg*` pegava state_reg_reg* (128 bits datapath) e
-#     u_key_exp/state_reg_1 — MCP 8 aplicado em células erradas.
-#   - get_pins .../D falhava antes do compile_ultra (GTECH não tem pino /D) —
-#     CMD-036, MCP não aplicado.
-#   - Filter `state_reg_?` não casava GTECH (brackets: state_reg[0]).
-# Solução: filter por full_name com exclusão explícita de state_reg_reg*.
-#
-# DÍVIDA TÉCNICA: transições ST_IDLE->ST_VALIDATE são 1-cycle real (o FSM
-# decide em 1 ciclo se cfg_valid está OK). MCP 8 é mentira — gate-level pode
-# capturar estado errado. v1.1: Fix B (ST_VALIDATE_2 + cfg_valid_q registrado)
-# elimina o path de 1 ciclo, permitindo remover MCP do FSM.
-# ------------------------------------------------------------------------------
-set fsm_cells [get_cells -hier -filter "full_name =~ u_aes/state_reg* && full_name !~ *state_reg_reg*"]
-puts "FSM cells matched: [sizeof_collection $fsm_cells]"
-foreach_in_collection c $fsm_cells {
-    set_multicycle_path 8 -setup -to $c
-    set_multicycle_path 7 -hold  -to $c
-}
+# DEPOIS (honest — pipeline S-box + WAIT):
+# rk_bank e w_prev são capturados no ST_KEY_XOR, 2 ciclos após sub_word_q.
+# sub_word_q é capturado no ST_KEY_SBOX, 3 ciclos após w_prev atualizar.
+set_multicycle_path 2 -setup -to [get_cells u_aes/u_key_exp/rk_bank_reg*]
+set_multicycle_path 1 -hold  -to [get_cells u_aes/u_key_exp/rk_bank_reg*]
+set_multicycle_path 2 -setup -to [get_cells u_aes/u_key_exp/w_prev_reg*]
+set_multicycle_path 1 -hold  -to [get_cells u_aes/u_key_exp/w_prev_reg*]
+set_multicycle_path 3 -setup -to [get_cells u_aes/u_key_exp/sub_word_q_reg*]
+set_multicycle_path 2 -hold  -to [get_cells u_aes/u_key_exp/sub_word_q_reg*]
+
+
+# ANTES (MCP 8 dishonest — c_num_blocks → cfg_valid → state_reg em 1 ciclo):
+# set fsm_cells [get_cells -hier -filter "full_name =~ u_aes/state_reg* && full_name !~ *state_reg_reg*"]
+# foreach_in_collection c $fsm_cells {
+#     set_multicycle_path 8 -setup -to $c
+#     set_multicycle_path 7 -hold  -to $c
+# }
+
+# DEPOIS (honest — ST_VALIDATE_1/2/3 adiciona 2 ciclos reais):
+set_multicycle_path 2 -setup -to [get_cells u_aes/state_reg*]
+set_multicycle_path 1 -hold  -to [get_cells u_aes/state_reg*]
+# Exclui explicitamente state_reg_reg (datapath) que tem MCP 8 próprio:
+remove_multicycle_path -setup -to [get_cells u_aes/state_reg_reg*]
+set_multicycle_path 8 -setup -to [get_cells u_aes/state_reg_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/state_reg_reg*]
+
+# cfg_valid_q: 2 ciclos reais de c_num_blocks
+set_multicycle_path 2 -setup -to [get_cells u_aes/cfg_valid_q_reg*]
+set_multicycle_path 1 -hold  -to [get_cells u_aes/cfg_valid_q_reg*]
+
+
+# NOVO: blocks_remaining decrementa 1x/bloco, mas 9-bit decrementer é ~0.6 ns.
+set_multicycle_path 2 -setup -to [get_cells u_aes/blocks_remaining_reg*]
+set_multicycle_path 1 -hold  -to [get_cells u_aes/blocks_remaining_reg*]
 
 puts "\n============================================================"
 puts "SDC CARREGADO COM SUCESSO"
