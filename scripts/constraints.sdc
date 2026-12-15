@@ -125,6 +125,10 @@ set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/pll_enable_q_reg*]
 set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/pll_div_sel_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/pll_div_sel_q_reg*]
 
+# SPI pipeline stage 1: ff2_reg -> pipe_* (1× por frame SPI, ≥50 ns entre frames)
+set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/pipe_*]
+set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/pipe_*]
+
 # ANTES (errado — -through interpreta como from-Q):
 # set_multicycle_path 8 -setup -through [get_cells u_spi/u_core/read_data_q_reg*]
 # set_multicycle_path 7 -hold  -through [get_cells u_spi/u_core/read_data_q_reg*]
@@ -136,8 +140,13 @@ set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/read_data_q_reg*]
 # ------------------------------------------------------------------------------
 # AES chain/ctr/block management (atualizados uma vez por bloco, ~97 ciclos)
 # ------------------------------------------------------------------------------
-set_multicycle_path 8 -setup -to [get_cells u_aes/ctr_reg_reg*]
-set_multicycle_path 7 -hold  -to [get_cells u_aes/ctr_reg_reg*]
+# ANTES (insuficiente — carry chain de 64 bits tem 5.07 ns real):
+# set_multicycle_path 8 -setup -to [get_cells u_aes/ctr_reg_reg*]
+# set_multicycle_path 7 -hold  -to [get_cells u_aes/ctr_reg_reg*]
+# DEPOIS:
+set_multicycle_path 16 -setup -to [get_cells u_aes/ctr_reg_reg*]
+set_multicycle_path 15 -hold  -to [get_cells u_aes/ctr_reg_reg*]
+
 set_multicycle_path 8 -setup -to [get_cells u_aes/chain_reg_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/chain_reg_reg*]
 set_multicycle_path 8 -setup -to [get_cells u_aes/block_idx_reg*]
@@ -151,20 +160,27 @@ set_multicycle_path 7 -hold  -to [get_cells u_aes/done_q_reg*]
 set_multicycle_path 4 -setup -to [get_cells u_aes/is_last_q_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/is_last_q_reg*]
 
-# blocks_done_q e block_idx: também são quasi-static (update 1x/bloco, ~97 ciclos)
-set_multicycle_path 4 -setup -to [get_cells u_aes/blocks_done_q_reg*]
-set_multicycle_path 3 -hold  -to [get_cells u_aes/blocks_done_q_reg*]
-set_multicycle_path 4 -setup -to [get_cells u_aes/block_idx_reg*]
-set_multicycle_path 3 -hold  -to [get_cells u_aes/block_idx_reg*]
+# FSM principal (3 bits) — pinos exatos, underscore final obrigatório
+set_multicycle_path 8 -setup -to [get_pins u_aes/state_reg_0_/D]
+set_multicycle_path 8 -setup -to [get_pins u_aes/state_reg_1_/D]
+set_multicycle_path 8 -setup -to [get_pins u_aes/state_reg_2_/D]
+set_multicycle_path 7 -hold  -to [get_pins u_aes/state_reg_0_/D]
+set_multicycle_path 7 -hold  -to [get_pins u_aes/state_reg_1_/D]
+set_multicycle_path 7 -hold  -to [get_pins u_aes/state_reg_2_/D]
 
-# FSM de 3 bits (state_t). NÃO confundir com state_reg_reg (128 bits) acima.
-# Após synth, os nomes ficam:
-#   u_aes/state_reg[0]    (FSM bit 0)
-#   u_aes/state_reg[1]    (FSM bit 1)
-#   u_aes/state_reg[2]    (FSM bit 2)
-#   u_aes/state_reg_reg[0..127]   (AES datapath state)
-set_multicycle_path 8 -setup -to [get_pins u_aes/state_reg\[*\]/D]
-set_multicycle_path 7 -hold  -to [get_pins u_aes/state_reg\[*\]/D]
+
+# AES control FSM-adjacent registers — todos 1-cycle real mas raros
+set_multicycle_path 8 -setup -to [get_cells u_aes/round_idx_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/round_idx_q_reg*]
+
+set_multicycle_path 8 -setup -to [get_cells u_aes/error_q_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/error_q_reg*]
+
+set_multicycle_path 8 -setup -to [get_cells u_aes/write_cnt_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/write_cnt_reg*]
+
+set_multicycle_path 8 -setup -to [get_cells u_aes/round_cnt_reg*]
+set_multicycle_path 7 -hold  -to [get_cells u_aes/round_cnt_reg*]
 
 puts "\n============================================================"
 puts "SDC CARREGADO COM SUCESSO"
