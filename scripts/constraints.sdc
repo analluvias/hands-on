@@ -139,6 +139,16 @@ set_multicycle_path 7 -hold  -to [get_cells u_aes/blocks_done_q_reg*]
 set_multicycle_path 8 -setup -to [get_cells u_aes/done_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/done_q_reg*]
 
+# is_last_q: comparador quasi-static (block_idx e c_num_blocks só mudam 1x/bloco)
+set_multicycle_path 4 -setup -to [get_cells u_aes/is_last_q_reg*]
+set_multicycle_path 3 -hold  -to [get_cells u_aes/is_last_q_reg*]
+
+# blocks_done_q e block_idx: também são quasi-static (update 1x/bloco, ~97 ciclos)
+set_multicycle_path 4 -setup -to [get_cells u_aes/blocks_done_q_reg*]
+set_multicycle_path 3 -hold  -to [get_cells u_aes/blocks_done_q_reg*]
+set_multicycle_path 4 -setup -to [get_cells u_aes/block_idx_reg*]
+set_multicycle_path 3 -hold  -to [get_cells u_aes/block_idx_reg*]
+
 puts "\n============================================================"
 puts "SDC CARREGADO COM SUCESSO"
 puts "============================================================"

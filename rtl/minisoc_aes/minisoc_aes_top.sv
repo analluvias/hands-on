@@ -134,6 +134,8 @@ module minisoc_aes_top (
     state_t state;
 
     logic done_q, error_q;
+    logic is_last_q;                 // NOVO: resultado do comparador de bloco
+
 
     // =========================================================================
     // Derivados
@@ -247,6 +249,8 @@ module minisoc_aes_top (
             key_start      <= 1'b0;
             done_q         <= 1'b0;
             error_q        <= 1'b0;
+            is_last_q     <= 1'b0;       // NOVO
+
         end else begin
             key_start <= 1'b0;
 
@@ -332,6 +336,7 @@ module minisoc_aes_top (
                         sub_cnt   <= 3'd0;
                         if (round_cnt == 4'd9) begin
                             write_cnt <= 2'd0;
+                            is_last_q <= ((block_idx + 9'd1) == c_num_blocks);   // NOVO
                             state     <= ST_WRITE;
                         end else begin
                             round_cnt   <= round_cnt + 4'd1;
@@ -353,7 +358,7 @@ module minisoc_aes_top (
 
                         blocks_done_q <= block_idx + 9'd1;
 
-                        if ((block_idx + 9'd1) == c_num_blocks) begin
+                        if (is_last_q) begin              // ← substituiu o comparador
                             done_q <= 1'b1;
                             state  <= ST_IDLE;
                         end else begin
