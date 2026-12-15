@@ -297,19 +297,15 @@ module minisoc_aes_top (
 
                 ST_FETCH: begin
                     if (sub_cnt == 3'd0) begin
-                        // Fase 0: mem_addr já está estável desde o fim do ST anterior.
-                        // A memória faz a leitura (1 ciclo síncrono).
                         sub_cnt <= 3'd1;
                     end else begin
-                        // Fase 1: mem_rdata válido — captura a palavra.
                         sub_cnt <= 3'd0;
                         case (fetch_cnt)
-                            3'd0: fetch_cnt <= 3'd1;
-                            3'd1: begin q0 <= mem_rdata; fetch_cnt <= 3'd2; end
-                            3'd2: begin q1 <= mem_rdata; fetch_cnt <= 3'd3; end
-                            3'd3: begin q2 <= mem_rdata; fetch_cnt <= 3'd4; end
+                            3'd0: begin q0 <= mem_rdata; fetch_cnt <= 3'd1; end
+                            3'd1: begin q1 <= mem_rdata; fetch_cnt <= 3'd2; end
+                            3'd2: begin q2 <= mem_rdata; fetch_cnt <= 3'd3; end
+                            3'd3: begin q3 <= mem_rdata; fetch_cnt <= 3'd4; end
                             3'd4: begin
-                                q3          <= mem_rdata;
                                 round_key_q <= dp_round_key;
                                 state       <= ST_FETCH_PREP;
                             end
