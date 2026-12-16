@@ -86,7 +86,7 @@ MEM_TB    = $(TB_DIR)/minisoc_memory_tb.sv
 MEM_TOP   = minisoc_memory_tb
 
 # ==========================================
-# AES top (Semana 6)
+# AES top (Semana 6) — inclui memória (o TB instancia minisoc_memory)
 # ==========================================
 AES_TOP_FILES = $(RTL_FILES) \
 	$(RTL_DIR)/minisoc_aes_top.sv \
@@ -96,18 +96,16 @@ AES_TOP_TB    = $(TB_DIR)/minisoc_aes_top_tb.sv
 AES_TOP_TOP   = minisoc_aes_top_tb
 
 # ==========================================
-# AES + memória (Semana 6)
+# AES + memória (Semana 6) — alias de AES_TOP_FILES
 # ==========================================
-AES_MEM_FILES = $(AES_TOP_FILES) $(MEM_DIR)/minisoc_memory.sv $(MEM_DIR)/minisoc_mem_mux.sv
+AES_MEM_FILES = $(AES_TOP_FILES)
 AES_MEM_TB    = $(TB_DIR)/minisoc_aes_top_tb.sv
 AES_MEM_TOP   = minisoc_aes_top_tb
 
 # ==========================================
-# Top-level integrado (Semana 7)
+# Top-level integrado (Semana 7) — sem duplicar memória
 # ==========================================
 TOP_FILES = $(AES_TOP_FILES) \
-	$(MEM_DIR)/minisoc_memory.sv \
-	$(MEM_DIR)/minisoc_mem_mux.sv \
 	$(SPI_DIR)/minisoc_spi_rx.sv \
 	$(SPI_DIR)/minisoc_spi_core.sv \
 	$(SPI_DIR)/minisoc_spi_tx.sv \
@@ -528,6 +526,7 @@ release_bundle:
 	    release_lint.log release_check.log e2e_div*_postfix.log
 	@echo "Bundle: $(RELEASE_DIR)/minisoc_rtl_v1.0.tar.gz"
 	@tar tzf $(RELEASE_DIR)/minisoc_rtl_v1.0.tar.gz 2>/dev/null | wc -l
+
 release_tag:
 	@echo "=== Criando tag rtl-v1.0 ==="
 	@test -z "$$(git status --porcelain)" || \
