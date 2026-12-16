@@ -88,7 +88,10 @@ MEM_TOP   = minisoc_memory_tb
 # ==========================================
 # AES top (Semana 6)
 # ==========================================
-AES_TOP_FILES = $(RTL_FILES) $(RTL_DIR)/minisoc_aes_top.sv
+AES_TOP_FILES = $(RTL_FILES) \
+	$(RTL_DIR)/minisoc_aes_top.sv \
+	$(MEM_DIR)/minisoc_memory.sv \
+	$(MEM_DIR)/minisoc_mem_mux.sv
 AES_TOP_TB    = $(TB_DIR)/minisoc_aes_top_tb.sv
 AES_TOP_TOP   = minisoc_aes_top_tb
 
