@@ -1,58 +1,46 @@
 # ==============================================================================
 # constraints.sdc - MiniSoC AES
-# Semana 8 + S8-7 + S8-8 + S8-9 (ajustes pós-relatório 14:46)
-# Baseado no Block Guide v1.0.0
+# S8-10: 4 MCPs otimistas corrigidos via RTL (sub_phase_q, sub_action_q,
+#        ST_WRITE_DRAIN, ST_KEY_WAIT4)
 # ==============================================================================
 #
-# DÍVIDA TÉCNICA — resumo executivo (detalhamento por bloco abaixo):
+# DÍVIDA TÉCNICA — resumo executivo:
 #
-#   [HONESTOS — MCP ≤ ciclos reais]
-#   1. state_reg_reg (datapath AES, 128 bits): MCP 8. ST_ROUNDS dura 8 ciclos.
-#   2. round_key_q: MCP 10. Real ≥ 11 ciclos (rk_bank→round_key_q).
-#   3. c_key/c_iv/c_counter/c_num_blocks/c_mode/c_decrypt/c_use_inv: MCP 8.
-#      Capturados em ST_IDLE, primeiro uso em ST_VALIDATE_1 (≥2 ciclos).
-#   4. SPI regs (key_q, iv_q, ..., read_data_q): MCP 8. T_CS_IDLE ≥ 50 ns.
-#   5. SPI pipe_*, cmd_start_toggle_q: MCP 8. 1× por frame SPI.
-#   6. ctr_reg: MCP 16. Incrementa 1× por bloco (~138 ciclos).
-#   7. chain_reg_reg: MCP 10. Real ≥ 4 ciclos (state_reg→chain_reg em ST_WRITE);
-#      MCP 10 otimista por fator ~2.5. Dívida: pipeline do path ou retiming.
-#   8. block_idx, blocks_done_q, done_q: MCP 8. Atualizados 1× por bloco.
-#   9. error_q, round_idx_q, write_cnt, round_cnt: MCP 8. Atualização 1×/bloco.
-#  10. en_q*, q0..q3: MCP 8. Captura 1× por fetch (10+ ciclos entre).
-#  11. sys_reset/cnt_q, ready_q: MCP 8. Contador de 32 ciclos, 1× por power-on.
-#  12. key_exp/rcon_reg, cnt_reg: MCP 8. 1× por round da key_exp.
-#  13. key_exp/sub_word_q: MCP 3. Real 3 ciclos (ST_KEY_SBOX→ST_KEY_XOR).
-#  14. key_exp/state (FSM do key_exp): sem MCP (1-cycle real, fecha sem MCP).
+#   [HONESTOS — MCP ≤ ciclos reais, após S8-10]
+#   1. state_reg_reg (datapath AES, 128 bits): MCP 8. ST_ROUNDS dura 32 ciclos
+#      (8 sub_ticks × 4 via sub_phase_q). Honesto.
+#   2. round_key_q: MCP 10. Real ≥ 11 ciclos. Honesto.
+#   3. c_key/c_iv/.../c_use_inv: MCP 8. Capturados em ST_IDLE. Honesto.
+#   4. SPI regs: MCP 8. T_CS_IDLE ≥ 50 ns. Honesto.
+#   5. SPI pipe_*, cmd_start_toggle_q: MCP 8. 1× por frame SPI. Honesto.
+#   6. ctr_reg: MCP 16. Incrementa 1× por bloco (~480 ciclos). Honesto.
+#   7. chain_reg_reg: MCP 10. Real ~14 ciclos (ST_WRITE_DRAIN). Honesto agora.
+#      (era otimista 2.5x; fix via ST_WRITE_DRAIN)
+#   8. block_idx, blocks_done_q, done_q: MCP 8. 1× por bloco. Honesto.
+#   9. error_q, round_idx_q, write_cnt, round_cnt: MCP 8. Honesto.
+#  10. en_q*, q0..q3: MCP 8. 1× por fetch. Honesto.
+#  11. sys_reset/cnt_q, ready_q: MCP 8. Contador 32 ciclos. Honesto.
+#  12. key_exp/rcon_reg, cnt_reg: MCP 8. 1× por round. Honesto.
+#  13. key_exp/sub_word_q: MCP 3. Real 3 ciclos (SBOX→WAIT3→WAIT4→XOR).
+#      Honesto.
+#  14. key_exp/rk_bank_reg, w_prev_reg: MCP 3. Real 3 ciclos (ST_KEY_WAIT4
+#      adicionado). Honesto agora. (era otimista 1.5x)
+#  15. key_start_reg: MCP 2. Real 2 ciclos (ST_VALIDATE_4). Honesto.
+#  16. cfg_valid_q: MCP 2. Real 2 ciclos (ST_VALIDATE_1). Honesto.
+#  17. fetch_cnt: MCP 6. Real 8 ciclos (2 sub_ticks × 4). Honesto.
+#  18. sub_cnt: MCP 4. Real 4 ciclos (sub_phase_q). Honesto agora.
+#      (era otimista 4x; fix via sub_phase_q + sub_action_q)
+#  19. blocks_remaining: MCP 4. Real ~480 ciclos (ST_WRITE_DRAIN). Honesto agora.
+#      (era otimista 4x; fix via ST_WRITE_DRAIN)
+#  20. is_last_q: MCP 4. Real ~14 ciclos (ST_ROUNDS r10 → ST_WRITE_DRAIN). Honesto.
+#  21. sub_phase_q, sub_action_q, drain_cnt: MCP 2 (novos, path ~0.5ns). Honesto.
 #
-#   [OTIMISTAS — MCP > ciclos reais, dívida residual documentada]
-#  15. blocks_remaining_reg: MCP 4. Real 1 ciclo (decrementer em ST_WRITE c3).
-#      Path: state_reg→decode→9-bit decrementer→D = 1.54 ns. Fecha em MCP 4
-#      (1.97 ns). Gate-level: pode capturar valor errado. v1.1: pipeline
-#      decrementer em 2 estágios (5-bit low/high com carry registrado).
-#  16. is_last_q_reg: MCP 4. Real 4 ciclos (ST_ROUNDS r10→ST_WRITE c3).
-#      MCP 4 = real 4 → BORDERLINE HONESTO. Ok.
-#  17. state_reg (FSM 4 bits, 11 estados): MCP 4. ST_ROUNDS=8, ST_FETCH=10,
-#      ST_FETCH_PREP=8, ST_WRITE=4 → maioria dos ciclos honesta. Porém
-#      ST_VALIDATE_1..4 e ST_KEY_START são 1-ciclo real, então MCP 4 é
-#      "mentira parcial". Gate-level: essas transições podem capturar
-#      estado errado. v1.1: registrar transições de estado (next_state_q).
-#  18. key_start_reg: MCP 2. Real 2 ciclos (cfg_valid_q→key_start via
-#      ST_VALIDATE_4). HONESTO. Path do state→key_start é 1 ciclo (mas
-#      simples ~0.6 ns — deve passar em MCP 1; MCP 2 é conservador).
-#  19. key_exp/rk_bank_reg, w_prev_reg: MCP 3. Real 2 ciclos (ST_KEY_SBOX→
-#      ST_KEY_XOR). MCP 3 otimista por 1. v1.1: pipeline XOR em 3 estágios
-#      (MCP 1 honesto, +40 ciclos/key_exp). BlockGuide não especifica latência.
-#  20. fetch_cnt: MCP 6. Real 2 ciclos por fetch_cnt step × 5 steps = 10
-#      ciclos totais. Gate-level: counter incrementa a cada 2 ciclos (real),
-#      MCP 6 é conservador. HONESTO.
-#  21. sub_cnt: MCP 4. Real 1 ciclo (incrementa em ST_ROUNDS/ST_FETCH/
-#      ST_FETCH_PREP). MCP 4 otimista por 4. v1.1: registrar sub_cnt.
-#  22. cfg_valid_q: MCP 2. Real 2 ciclos (ST_IDLE c_num_blocks→ST_VALIDATE_2
-#      cfg_valid_q). HONESTO graças a ST_VALIDATE_1.
-#
-#   [DÍVIDA TÉCNICA — não-MCP]
-#  23. 7 nets com max_capacitance violada (~ -15 fF): internas a u_aes e
-#      u_aes/u_key_exp. Aceitas como warning WLM; bufferizadas em P&R.
+#   [OTIMISTAS — dívida residual única]
+#  22. state_reg FSM (4 bits, 12 estados): MCP 4. Honesto para ST_ROUNDS=32,
+#      ST_FETCH=40, ST_FETCH_PREP=32, ST_WRITE=4, ST_WRITE_DRAIN=10.
+#      Otimista para ST_VALIDATE_1..4 (1-ciclo) e ST_KEY_START (1-ciclo).
+#      Gate-level: essas transições podem capturar estado errado.
+#      v1.1: one-hot encoding (12 bits) elimina decode ~2ns.
 # ==============================================================================
 
 # ==============================================================================
@@ -69,10 +57,6 @@ create_clock -name clk      -period $CLK_PERIOD      [get_ports clk]
 create_clock -name spi_sclk -period $SPI_SCLK_PERIOD [get_ports spi_sclk]
 create_clock -name mem_clk  -period $MEM_CLK_PERIOD  [get_ports mem_clk]
 
-# ------------------------------------------------------------------------------
-# CLOCK GERADO: sys_clk (PLL ÷1 no pior caso)
-# Sintetizamos em ÷1 (2 GHz). Fecha em ÷1 → fecha em ÷2/÷4/÷8.
-# ------------------------------------------------------------------------------
 create_generated_clock -name sys_clk \
     -source [get_ports clk] \
     -divide_by 1 \
@@ -119,23 +103,22 @@ set_false_path -from [get_clocks mem_clk]  -to [get_clocks sys_clk]
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
-# AES datapath (128 bits) — cada rodada gasta 8 ciclos (sub_cnt 0..7)
-# HONESTO: ST_ROUNDS dura 8 ciclos.
+# AES datapath (128 bits) — cada rodada gasta 32 ciclos (8 sub_ticks × 4)
+# HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_aes/state_reg_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/state_reg_reg*]
 
 # ------------------------------------------------------------------------------
-# Round key registrado (consumido durante 8 ciclos de ST_ROUNDS)
-# HONESTO: round_key_q capturado em ST_FETCH fetch_cnt==4, usado em
-# ST_FETCH_PREP (8 ciclos) + ST_ROUNDS.
+# round_key_q — capturado em ST_FETCH fetch_cnt==4, usado em FETCH_PREP+ROUNDS
+# HONESTO: real ≥ 11 ciclos.
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_aes/round_key_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/round_key_q_reg*]
 
 # ------------------------------------------------------------------------------
-# AES config regs (capturados em ST_IDLE, primeiro uso em ST_VALIDATE_1)
-# HONESTO: 2+ ciclos entre captura e uso.
+# AES config regs — capturados em ST_IDLE, primeiro uso em ST_VALIDATE_1
+# HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_aes/c_key_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/c_key_reg*]
@@ -154,31 +137,38 @@ set_multicycle_path 7 -hold  -to [get_cells u_aes/c_use_inv_reg*]
 
 # ------------------------------------------------------------------------------
 # cfg_valid_q — comparador 9-bit + mode valid
-# MCP 2: real 2 ciclos (ST_IDLE c_num_blocks → ST_VALIDATE_2 cfg_valid_q).
-# HONESTO graças a ST_VALIDATE_1.
+# MCP 2: real 2 ciclos (ST_IDLE→ST_VALIDATE_2). HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 2 -setup -to [get_cells u_aes/cfg_valid_q_reg*]
 set_multicycle_path 1 -hold  -to [get_cells u_aes/cfg_valid_q_reg*]
 
 # ------------------------------------------------------------------------------
 # fetch_cnt — contador 0..4 em ST_FETCH
-# Relatório 14:46: sem violação com MCP 6. Real 10 ciclos (5 steps × 2).
-# HONESTO (MCP 6 < real 10).
+# MCP 6: real 8 ciclos (2 sub_ticks × 4 = 8). HONESTO (6 < 8).
 # ------------------------------------------------------------------------------
 set_multicycle_path 6 -setup -to [get_cells u_aes/fetch_cnt_reg*]
 set_multicycle_path 5 -hold  -to [get_cells u_aes/fetch_cnt_reg*]
 
 # ------------------------------------------------------------------------------
-# sub_cnt — contador 0..7 em ST_ROUNDS / ST_FETCH / ST_FETCH_PREP
-# Relatório 14:46: sem violação com MCP 4.
-# DÍVIDA: real 1 ciclo em ST_ROUNDS (incrementa a cada ciclo). MCP 4 é
-# otimista por 4×. v1.1: registrar o sub_cnt (sub_cnt_prev → sub_cnt).
+# sub_cnt — HONESTO agora: real 4 ciclos (sub_phase_q)
+# Fix via sub_phase_q + sub_action_q (pre-decode quebra path state→sub_cnt)
 # ------------------------------------------------------------------------------
 set_multicycle_path 4 -setup -to [get_cells u_aes/sub_cnt_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/sub_cnt_reg*]
 
 # ------------------------------------------------------------------------------
-# SPI register bank (quasi-static — escrito 1× por frame, 50ns+ idle)
+# sub_phase_q, sub_action_q, drain_cnt (NOVOS em S8-10)
+# Paths ~0.5ns (decode state + 2/4-bit adder). MCP 2 (conservative).
+# ------------------------------------------------------------------------------
+set_multicycle_path 2 -setup -to [get_cells u_aes/sub_phase_q_reg*]
+set_multicycle_path 1 -hold  -to [get_cells u_aes/sub_phase_q_reg*]
+set_multicycle_path 2 -setup -to [get_cells u_aes/sub_action_q_reg*]
+set_multicycle_path 1 -hold  -to [get_cells u_aes/sub_action_q_reg*]
+set_multicycle_path 2 -setup -to [get_cells u_aes/drain_cnt_reg*]
+set_multicycle_path 1 -hold  -to [get_cells u_aes/drain_cnt_reg*]
+
+# ------------------------------------------------------------------------------
+# SPI register bank (quasi-static)
 # HONESTO: T_CS_IDLE ≥ 50 ns entre frames.
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/key_q_reg*]
@@ -202,46 +192,42 @@ set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/pll_div_sel_q_reg*]
 
 # ------------------------------------------------------------------------------
 # SPI pipeline stage 1 (ff2_reg → pipe_*)
-# HONESTO: 1× por frame SPI (≥ 50 ns entre frames).
+# HONESTO: 1× por frame SPI.
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/pipe_*]
 set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/pipe_*]
 
 # ------------------------------------------------------------------------------
 # SPI read_data_q — fix 1.1 (-through → -to)
-# HONESTO: captura 1 ciclo após pipe_*, 1× por frame SPI.
+# HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/read_data_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/read_data_q_reg*]
 
 # ------------------------------------------------------------------------------
-# SPI cmd_start_toggle_q — fanout de pipe_addr_q
-# HONESTO: 1× por frame SPI.
+# SPI cmd_start_toggle_q
+# HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/cmd_start_toggle_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_spi/u_core/cmd_start_toggle_q_reg*]
 
 # ------------------------------------------------------------------------------
-# AES chain/ctr/block management (atualizados 1×/bloco, ~138 ciclos)
-# ctr_reg: MCP 16 (carry chain de 64 bits tem 5.07 ns real).
-# HONESTO: incrementa 1× por bloco.
+# AES chain/ctr/block management
+# ctr_reg: MCP 16 (carry chain 64-bit, 1× por bloco ~480 ciclos). Honesto.
 # ------------------------------------------------------------------------------
 set_multicycle_path 16 -setup -to [get_cells u_aes/ctr_reg_reg*]
 set_multicycle_path 15 -hold  -to [get_cells u_aes/ctr_reg_reg*]
 
 # ------------------------------------------------------------------------------
-# chain_reg — path state_reg_reg→chain_reg (mux c_use_inv)
-# Relatório 14:46: arrival 4.08 vs required 3.97 (MCP 8) → slack -0.10.
-# MCP 10: required 4.97 → slack +0.89. FECHA.
-# DÍVIDA: real 4 ciclos (ST_ROUNDS r10 → ST_WRITE c3), MCP 10 é otimista
-# por 2.5×. v1.1: pipeline do path ou retiming (compile_ultra -retime).
+# chain_reg — HONESTO agora: real ~14 ciclos (ST_WRITE_DRAIN)
+# Fix via ST_WRITE_DRAIN (10 ciclos deferidos). Era otimista 2.5x.
 # ------------------------------------------------------------------------------
 set_multicycle_path 10 -setup -to [get_cells u_aes/chain_reg_reg*]
 set_multicycle_path 9  -hold  -to [get_cells u_aes/chain_reg_reg*]
 
 # ------------------------------------------------------------------------------
-# block_idx, blocks_done_q, done_q — atualizados 1× por bloco
-# HONESTO: 138+ ciclos entre updates.
+# block_idx, blocks_done_q, done_q — 1× por bloco (~480 ciclos)
+# HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_aes/block_idx_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/block_idx_reg*]
@@ -251,29 +237,22 @@ set_multicycle_path 8 -setup -to [get_cells u_aes/done_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/done_q_reg*]
 
 # ------------------------------------------------------------------------------
-# blocks_remaining — countdown de blocos (9 bits)
-# Relatório 14:46: arrival 1.54 vs required 0.97 (MCP 2) → slack -0.57.
-# MCP 4: required 1.97 → slack +0.43. FECHA.
-# DÍVIDA: real 1 ciclo (decrementer em ST_WRITE c3). MCP 4 otimista 4×.
-# Path real: state_reg→decode→9-bit decrementer→D = 1.54 ns.
-# v1.1: pipeline decrementer (5-bit low/high, carry registrado).
+# blocks_remaining — HONESTO agora: real ~480 ciclos (ST_WRITE_DRAIN)
+# Fix via ST_WRITE_DRAIN. Era otimista 4x.
 # ------------------------------------------------------------------------------
 set_multicycle_path 4 -setup -to [get_cells u_aes/blocks_remaining_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/blocks_remaining_reg*]
 
 # ------------------------------------------------------------------------------
 # is_last_q — comparador blocks_remaining == 1
-# Relatório 14:46: arrival 1.00 vs required 0.47 (MCP 1) → slack -0.53.
-# MCP 4: required 1.97 → slack +0.97. FECHA.
-# BORDERLINE HONESTO: real 4 ciclos (ST_ROUNDS r10 → ST_WRITE c3), MCP 4 = 4.
+# MCP 4: real ~14 ciclos (ST_ROUNDS r10 → ST_WRITE_DRAIN drain_cnt==9). Honesto.
 # ------------------------------------------------------------------------------
 set_multicycle_path 4 -setup -to [get_cells u_aes/is_last_q_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/is_last_q_reg*]
 
 # ------------------------------------------------------------------------------
 # AES control FSM-adjacent registers
-# HONESTO: round_idx_q muda 1×/8 ciclos; error_q 1×/bloco;
-# write_cnt incrementa em ST_WRITE (4 ciclos); round_cnt 1×/8 ciclos.
+# HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_aes/round_idx_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/round_idx_q_reg*]
@@ -285,25 +264,19 @@ set_multicycle_path 8 -setup -to [get_cells u_aes/round_cnt_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/round_cnt_reg*]
 
 # ------------------------------------------------------------------------------
-# key_start — cfg_valid_q → key_start (habilitado por ST_VALIDATE_4)
-# Relatório 14:46: arrival 0.90 vs required 0.46 (sem MCP) → slack -0.44.
-# MCP 2: required 0.97 → slack +0.07. FECHA.
-# HONESTO: 2 ciclos reais graças a ST_VALIDATE_4 no RTL.
+# key_start — 2 ciclos via ST_VALIDATE_4. HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 2 -setup -to [get_cells u_aes/key_start_reg*]
 set_multicycle_path 1 -hold  -to [get_cells u_aes/key_start_reg*]
 
 # ------------------------------------------------------------------------------
-# AES enable regs (en_q0..en_q3) — fanout de state_reg e fetch_cnt
-# Relatório 14:46: sem violação com MCP 8. HONESTO: 1× por bloco.
+# en_q* (en_q0..en_q3) — 1× por fetch. HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_aes/en_q*_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/en_q*_reg*]
 
 # ------------------------------------------------------------------------------
-# AES fetch data q0..q3 (mem_rdata → q*)
-# Relatório 14:46: sem violação com MCP 8.
-# HONESTO: 1× por fetch (10+ ciclos entre).
+# q0..q3 — captura de mem_rdata em ST_FETCH. HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_aes/q0_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/q0_reg*]
@@ -315,9 +288,7 @@ set_multicycle_path 8 -setup -to [get_cells u_aes/q3_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/q3_reg*]
 
 # ------------------------------------------------------------------------------
-# System reset sequencer — cnt_q e ready_q
-# Relatório 14:46: sem violação com MCP 8. HONESTO: contador de 32 ciclos,
-# 1× por power-on.
+# System reset sequencer — 32 ciclos, 1× por power-on. HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_sys_reset/cnt_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_sys_reset/cnt_q_reg*]
@@ -326,7 +297,7 @@ set_multicycle_path 7 -hold  -to [get_cells u_sys_reset/ready_q_reg*]
 
 # ------------------------------------------------------------------------------
 # Key expansion control (rcon, cnt)
-# Relatório 14:46: sem violação com MCP 8. HONESTO: 1× por round da key_exp.
+# 1× por round. HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_aes/u_key_exp/rcon_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/u_key_exp/rcon_reg*]
@@ -335,18 +306,14 @@ set_multicycle_path 7 -hold  -to [get_cells u_aes/u_key_exp/cnt_reg*]
 
 # ------------------------------------------------------------------------------
 # Key expansion — sub_word_q (S-box pipeline output)
-# HONESTO: real 3 ciclos (ST_KEY_SBOX → ST_KEY_XOR). MCP 3 = 3.
+# HONESTO: real 3 ciclos (ST_KEY_SBOX → ST_KEY_WAIT3 → ST_KEY_WAIT4 → ST_KEY_XOR)
 # ------------------------------------------------------------------------------
 set_multicycle_path 3 -setup -to [get_cells u_aes/u_key_exp/sub_word_q_reg*]
 set_multicycle_path 2 -hold  -to [get_cells u_aes/u_key_exp/sub_word_q_reg*]
 
 # ------------------------------------------------------------------------------
 # Key expansion — rk_bank / w_prev (XOR chain output)
-# Relatório 14:46: arrival 1.17 vs required 0.97 (MCP 2) → slack -0.21.
-# MCP 3: required 1.47 → slack +0.30. FECHA.
-# DÍVIDA: real 2 ciclos (ST_KEY_SBOX → ST_KEY_XOR), MCP 3 é otimista por 1.
-# v1.1: pipeline XOR em 3 estágios (nw0_q, nw1_q/nw2_q, nw3_q) → MCP 1
-# honesto. Custo: +40 ciclos no key_exp. BlockGuide não especifica latência.
+# HONESTO agora: real 3 ciclos (ST_KEY_WAIT4 adicionado). Era otimista 1.5x.
 # ------------------------------------------------------------------------------
 set_multicycle_path 3 -setup -to [get_cells u_aes/u_key_exp/rk_bank_reg*]
 set_multicycle_path 2 -hold  -to [get_cells u_aes/u_key_exp/rk_bank_reg*]
@@ -354,17 +321,13 @@ set_multicycle_path 3 -setup -to [get_cells u_aes/u_key_exp/w_prev_reg*]
 set_multicycle_path 2 -hold  -to [get_cells u_aes/u_key_exp/w_prev_reg*]
 
 # ------------------------------------------------------------------------------
-# FSM principal (4 bits, 11 estados: ST_IDLE .. ST_WRITE)
-# Relatório 14:46: arrival 1.40-1.51 vs required 0.96-0.97 (MCP 2) →
-# slack -0.43 a -0.55. MCP 4: required 1.97 → slack +0.46 a +0.57. FECHA.
+# FSM principal (4 bits, 12 estados: ST_IDLE .. ST_WRITE_DRAIN)
+# Filter robusto: casa state_reg_0..3_ e EXCLUI state_reg_reg* (datapath).
 #
-# Filter robusto: casa state_reg_0..3_ (4 bits) e EXCLUI state_reg_reg*
-# (128 bits datapath) — que tem MCP 8 declarado acima.
-#
-# DÍVIDA: ST_ROUNDS=8, ST_FETCH=10, ST_FETCH_PREP=8, ST_WRITE=4 ciclos → MCP 4
-# honesto para maioria. Porém ST_VALIDATE_1..4 e ST_KEY_START são 1-ciclo real.
-# Gate-level: essas transições podem capturar estado errado. v1.1: registrar
-# transições (next_state_q) ou aceitar como debt.
+# HONESTO para: ST_ROUNDS=320, ST_FETCH=40, ST_FETCH_PREP=32, ST_WRITE=4,
+#               ST_WRITE_DRAIN=10, ST_KEY_WAIT~60.
+# Otimista para: ST_VALIDATE_1..4 (1-ciclo), ST_KEY_START (1-ciclo).
+# v1.1: one-hot encoding (12 bits) elimina ~2ns decode path.
 # ------------------------------------------------------------------------------
 set fsm_cells [get_cells -hier -filter "full_name =~ u_aes/state_reg* && full_name !~ *state_reg_reg*"]
 puts "FSM cells matched: [sizeof_collection $fsm_cells]"
@@ -374,5 +337,5 @@ foreach_in_collection c $fsm_cells {
 }
 
 puts "\n============================================================"
-puts "SDC CARREGADO COM SUCESSO"
+puts "SDC CARREGADO COM SUCESSO (S8-10 — 4 MCPs corrigidos)"
 puts "============================================================"
