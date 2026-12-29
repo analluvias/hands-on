@@ -164,12 +164,9 @@ set_multicycle_path 2 -hold  -to [get_cells u_aes/sub_phase_q_reg*]
 set_multicycle_path 2 -setup -to [get_cells u_aes/sub_action_q_reg*]
 set_multicycle_path 1 -hold  -to [get_cells u_aes/sub_action_q_reg*]
 
-# ------------------------------------------------------------------------------
-# drain_cnt — W10-01: MCP 2 → 3
-# Dwell ST_WRITE_DRAIN = 10 ciclos. Honesto (3 < 10).
-# ------------------------------------------------------------------------------
-set_multicycle_path 3 -setup -to [get_cells u_aes/drain_cnt_reg*]
-set_multicycle_path 2 -hold  -to [get_cells u_aes/drain_cnt_reg*]
+# drain_cnt — W10-01b: MCP 3 → 4
+set_multicycle_path 4 -setup -to [get_cells u_aes/drain_cnt_reg*]
+set_multicycle_path 3 -hold  -to [get_cells u_aes/drain_cnt_reg*]
 
 # ------------------------------------------------------------------------------
 # SPI register bank (quasi-static). HONESTO.
