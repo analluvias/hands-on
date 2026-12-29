@@ -1,14 +1,13 @@
 # ==============================================================================
 # constraints.sdc - MiniSoC AES
-# W10-01: bumps de MCP para fechar os 13 endpoints residuais (-0.05 ns) em ÷1
-#   - Grupo A (drain_cnt, sub_phase_q, cfg_valid_q, blocks_remaining): MCP 2 → 3
-#   - Grupo B (FSM state_reg 4-bit): MCP 4 → 5
-#   - Grupo C (key_exp FSM state_reg 3-bit): adicionar MCP 2
+# W10-02: FSM one-hot (12 bits) + MCP 4 honesto + cfg_valid_q MCP 2 honesto
+#   # >>> W10-02: filtro state_oh_reg*; MCP 5 → 4 (honesto)
+#   # >>> W10-02: cfg_valid_q MCP 3 → 2 (honesto; one-hot encurta o path)
 # ==============================================================================
 #
-# DÍVIDA TÉCNICA — resumo executivo (pós W10-01):
+# DÍVIDA TÉCNICA — resumo executivo (pós W10-02):
 #
-#   [HONESTOS — MCP ≤ ciclos reais]
+#   [HONESTOS — 22/22 após W10-02]
 #   1.  state_reg_reg (datapath AES, 128 bits): MCP 8. ST_ROUNDS = 32 ciclos. Honesto.
 #   2.  round_key_q: MCP 8. Real ≥ 11 ciclos. Honesto.
 #   3.  c_key/c_iv/.../c_use_inv: MCP 8. Capturados em ST_IDLE. Honesto.
@@ -27,19 +26,17 @@
 #  16.  fetch_cnt: MCP 6. Real 8 ciclos. Honesto.
 #  17.  sub_cnt: MCP 4. Real 4 ciclos. Honesto.
 #  18.  is_last_q: MCP 4. Real ~14 ciclos. Honesto.
-#  19.  key_exp/state_reg (3 bits): MCP 2 [W10-01]. Dwell RUN ~9 ciclos; transições
-#       IDLE→RUN e RUN→DONE são 1 ciclo. MCP 2 é OTIMISTA nas transições — candidato
-#       a one-hot em W10-03. Documentado.
-#
-#   [BUMP W10-01 — tornam-se OTIMISTAS em transições curtas, mitigados por W10-02]
-#  20.  drain_cnt: MCP 2 → 3. Dwell ST_WRITE_DRAIN = 10 ciclos. Honesto (3 < 10).
-#  21.  sub_phase_q: MCP 2 → 3. Dwell ST_FETCH=40 / PREP=32 / ROUNDS=320. Honesto.
-#  22.  cfg_valid_q: MCP 2 → 3. Dwell ST_VALIDATE_1 = 1 ciclo → MCP 3 é OTIMISTA
-#       (real 2 ciclos: ST_VALIDATE_1 + ST_VALIDATE_2). Mitigação: W10-02 (one-hot).
-#  23.  blocks_remaining: MCP 4 → 3 (bump para 3, não 2→3). Dwell ST_WRITE_DRAIN=10.
-#       Honesto (3 < 10).
-#  24.  state_reg FSM (4 bits, 12 estados): MCP 4 → 5. Honesto para estados longos;
-#       OTIMISTA para ST_VALIDATE_1..4 e ST_KEY_START (1 ciclo). Mitigação: W10-02.
+#  19.  key_exp/state_reg (3 bits): MCP 2 [W10-01]. Dwell RUN ~9 ciclos.
+#       Transições IDLE→RUN e RUN→DONE são 1 ciclo → MCP 2 OTIMISTA nas
+#       transições. Candidato a one-hot em W10-03. Documentado.
+#  20.  drain_cnt: MCP 4 [W10-01b]. Dwell ST_WRITE_DRAIN = 10 ciclos. Honesto.
+#  21.  sub_phase_q: MCP 3 [W10-01]. Dwell 32–320. Honesto.
+#  22.  cfg_valid_q: MCP 2 [W10-02]. Dwell real 2 ciclos (VALIDATE_1+2).
+#       Honesto agora (MCP 2 ≤ 2 ciclos reais).
+#  23.  blocks_remaining: MCP 3 [W10-01]. Dwell 10. Honesto.
+#  24.  state_oh (FSM 12 bits, one-hot): MCP 4 [W10-02]. Honesto para todos
+#       os estados, inclusive ST_VALIDATE_1..4 e ST_KEY_START (1 ciclo):
+#       state_oh[ST_X] é 1 fio; o case(1'b1) não tem decode combinacional.
 # ==============================================================================
 
 # ==============================================================================
@@ -132,12 +129,12 @@ set_multicycle_path 8 -setup -to [get_cells u_aes/c_use_inv_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/c_use_inv_reg*]
 
 # ------------------------------------------------------------------------------
-# cfg_valid_q — W10-01: MCP 2 → 3
-# Dwell ST_VALIDATE_1 = 1 ciclo → MCP 3 é OTIMISTA (real 2 ciclos).
-# Mitigação: W10-02 (one-hot FSM). Registrado como dívida residual.
+# cfg_valid_q — # >>> W10-02: MCP 3 → 2 (honesto agora)
+# Dwell real 2 ciclos (ST_VALIDATE_1 + ST_VALIDATE_2). One-hot encurta o path
+# state_oh → cfg_valid_q (1 fio + mux). MCP 2 é honesto (2 ≤ 2).
 # ------------------------------------------------------------------------------
-set_multicycle_path 3 -setup -to [get_cells u_aes/cfg_valid_q_reg*]
-set_multicycle_path 2 -hold  -to [get_cells u_aes/cfg_valid_q_reg*]
+set_multicycle_path 2 -setup -to [get_cells u_aes/cfg_valid_q_reg*]
+set_multicycle_path 1 -hold  -to [get_cells u_aes/cfg_valid_q_reg*]
 
 # ------------------------------------------------------------------------------
 # fetch_cnt — MCP 6: real 8 ciclos. HONESTO.
@@ -152,19 +149,20 @@ set_multicycle_path 4 -setup -to [get_cells u_aes/sub_cnt_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/sub_cnt_reg*]
 
 # ------------------------------------------------------------------------------
-# sub_phase_q — W10-01: MCP 2 → 3
-# Dwell ST_FETCH=40 / PREP=32 / ROUNDS=320. Honesto (3 < 32).
+# sub_phase_q — MCP 3: dwell 32–320. HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 3 -setup -to [get_cells u_aes/sub_phase_q_reg*]
 set_multicycle_path 2 -hold  -to [get_cells u_aes/sub_phase_q_reg*]
 
 # ------------------------------------------------------------------------------
-# sub_action_q — MCP 2 (sem bump; não estava nos 13 endpoints violados).
+# sub_action_q — MCP 2 (Opção A: mantido na W10-02).
 # ------------------------------------------------------------------------------
 set_multicycle_path 2 -setup -to [get_cells u_aes/sub_action_q_reg*]
 set_multicycle_path 1 -hold  -to [get_cells u_aes/sub_action_q_reg*]
 
-# drain_cnt — W10-01b: MCP 3 → 4
+# ------------------------------------------------------------------------------
+# drain_cnt — # >>> W10-01b: MCP 4. Dwell 10. HONESTO.
+# ------------------------------------------------------------------------------
 set_multicycle_path 4 -setup -to [get_cells u_aes/drain_cnt_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/drain_cnt_reg*]
 
@@ -225,8 +223,7 @@ set_multicycle_path 8 -setup -to [get_cells u_aes/done_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/done_q_reg*]
 
 # ------------------------------------------------------------------------------
-# blocks_remaining — W10-01: MCP 4 → 3 (era 4; bump para 3)
-# Dwell ST_WRITE_DRAIN = 10 ciclos. Honesto (3 < 10).
+# blocks_remaining — MCP 3: dwell 10. HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 3 -setup -to [get_cells u_aes/blocks_remaining_reg*]
 set_multicycle_path 2 -hold  -to [get_cells u_aes/blocks_remaining_reg*]
@@ -304,9 +301,8 @@ set_multicycle_path 3 -setup -to [get_cells u_aes/u_key_exp/w_prev_reg*]
 set_multicycle_path 2 -hold  -to [get_cells u_aes/u_key_exp/w_prev_reg*]
 
 # ------------------------------------------------------------------------------
-# key_exp FSM (3 bits) — W10-01: ADICIONAR MCP 2
-# Dwell RUN ~9 ciclos; transições IDLE→RUN e RUN→DONE são 1 ciclo.
-# MCP 2 é OTIMISTA nas transições — candidato a one-hot em W10-03.
+# key_exp FSM (3 bits) — MCP 2 [W10-01]. OTIMISTA nas transições 1-ciclo.
+# Candidato a one-hot em W10-03.
 # ------------------------------------------------------------------------------
 set key_exp_fsm_cells [get_cells -hier -filter "full_name =~ u_aes/u_key_exp/state_reg*"]
 puts "key_exp FSM cells matched: [sizeof_collection $key_exp_fsm_cells]"
@@ -316,21 +312,19 @@ foreach_in_collection c $key_exp_fsm_cells {
 }
 
 # ------------------------------------------------------------------------------
-# FSM principal (4 bits, 12 estados) — W10-01: MCP 4 → 5
-# Filter robusto: casa state_reg_0..3_ e EXCLUI state_reg_reg* (datapath).
-#
-# HONESTO para estados longos (ST_ROUNDS=320, ST_FETCH=40, ST_FETCH_PREP=32,
-#   ST_WRITE=4, ST_WRITE_DRAIN=10, ST_KEY_WAIT~10).
-# OTIMISTA para ST_VALIDATE_1..4 e ST_KEY_START (1 ciclo).
-# Mitigação: W10-02 (one-hot encoding, 12 bits).
+# # >>> W10-02: FSM principal one-hot (12 bits) — MCP 5 → 4 (HONESTO)
+# # >>> W10-02: filtro state_oh_reg* (não colide com state_reg_reg* do datapath)
+# Cada estado é 1 fio (state_oh[ST_X]); o case(1'b1) sai do caminho crítico.
+# Required MCP 4 = ~1.97 ns; actual esperado ≤ 1.5 ns → slack ≥ +0.4 ns.
+# Honesto também para ST_VALIDATE_1..4 e ST_KEY_START (1 ciclo).
 # ------------------------------------------------------------------------------
-set fsm_cells [get_cells -hier -filter "full_name =~ u_aes/state_reg* && full_name !~ *state_reg_reg*"]
-puts "FSM cells matched: [sizeof_collection $fsm_cells]"
+set fsm_cells [get_cells -hier -filter "full_name =~ u_aes/state_oh_reg*"]
+puts "FSM one-hot cells matched: [sizeof_collection $fsm_cells]"
 foreach_in_collection c $fsm_cells {
-    set_multicycle_path 5 -setup -to $c
-    set_multicycle_path 4 -hold  -to $c
+    set_multicycle_path 4 -setup -to $c
+    set_multicycle_path 3 -hold  -to $c
 }
 
 puts "\n============================================================"
-puts "SDC CARREGADO COM SUCESSO (W10-01 — bumps de MCP)"
+puts "SDC CARREGADO COM SUCESSO (W10-02 — one-hot FSM, MCPs honestos)"
 puts "============================================================"

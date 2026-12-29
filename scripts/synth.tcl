@@ -65,6 +65,13 @@ puts "CARREGANDO SDC..."
 puts "============================================================"
 source ./scripts/constraints.sdc
 
+
+# # >>> W10-02: debug de nomes das células one-hot (remover após confirmar)
+puts "=== DEBUG W10-02: células state_oh ==="
+foreach_in_collection c [get_cells -hier -filter "full_name =~ *state_oh*"] {
+    puts "  [get_attribute $c full_name]"
+}
+
 # 6. Síntese
 puts "\n============================================================"
 puts "INICIANDO COMPILE_ULTRA..."
