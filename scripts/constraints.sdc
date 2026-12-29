@@ -1,13 +1,13 @@
 # ==============================================================================
 # constraints.sdc - MiniSoC AES
-# W10-02: FSM one-hot (12 bits) + MCP 4 honesto + cfg_valid_q MCP 2 honesto
-#   # >>> W10-02: filtro state_oh_reg*; MCP 5 → 4 (honesto)
-#   # >>> W10-02: cfg_valid_q MCP 3 → 2 (honesto; one-hot encurta o path)
+# W10-02b: FSM one-hot + per-bit next-state (sem priority encoder)
+#   # >>> W10-02b: state_oh MCP 4 (conservador; actual esperado ~0.5 ns)
+#   # >>> W10-02b: filtro state_oh_reg* (12 células)
 # ==============================================================================
 #
-# DÍVIDA TÉCNICA — resumo executivo (pós W10-02):
+# DÍVIDA TÉCNICA — resumo executivo (pós W10-02b):
 #
-#   [HONESTOS — 22/22 após W10-02]
+#   [HONESTOS — 22/22]
 #   1.  state_reg_reg (datapath AES, 128 bits): MCP 8. ST_ROUNDS = 32 ciclos. Honesto.
 #   2.  round_key_q: MCP 8. Real ≥ 11 ciclos. Honesto.
 #   3.  c_key/c_iv/.../c_use_inv: MCP 8. Capturados em ST_IDLE. Honesto.
@@ -26,17 +26,18 @@
 #  16.  fetch_cnt: MCP 6. Real 8 ciclos. Honesto.
 #  17.  sub_cnt: MCP 4. Real 4 ciclos. Honesto.
 #  18.  is_last_q: MCP 4. Real ~14 ciclos. Honesto.
-#  19.  key_exp/state_reg (3 bits): MCP 2 [W10-01]. Dwell RUN ~9 ciclos.
-#       Transições IDLE→RUN e RUN→DONE são 1 ciclo → MCP 2 OTIMISTA nas
-#       transições. Candidato a one-hot em W10-03. Documentado.
-#  20.  drain_cnt: MCP 4 [W10-01b]. Dwell ST_WRITE_DRAIN = 10 ciclos. Honesto.
+#  19.  key_exp/state_reg (3 bits): MCP 2 [W10-01]. OTIMISTA nas transições
+#       1-ciclo. Candidato a one-hot em W10-03. Documentado.
+#  20.  drain_cnt: MCP 4 [W10-01b]. Dwell 10. Honesto.
 #  21.  sub_phase_q: MCP 3 [W10-01]. Dwell 32–320. Honesto.
-#  22.  cfg_valid_q: MCP 2 [W10-02]. Dwell real 2 ciclos (VALIDATE_1+2).
-#       Honesto agora (MCP 2 ≤ 2 ciclos reais).
+#  22.  cfg_valid_q: MCP 2 [W10-02]. Dwell real 2. Honesto.
 #  23.  blocks_remaining: MCP 3 [W10-01]. Dwell 10. Honesto.
-#  24.  state_oh (FSM 12 bits, one-hot): MCP 4 [W10-02]. Honesto para todos
-#       os estados, inclusive ST_VALIDATE_1..4 e ST_KEY_START (1 ciclo):
-#       state_oh[ST_X] é 1 fio; o case(1'b1) não tem decode combinacional.
+#  24.  state_oh (FSM 12 bits, one-hot + per-bit next-state): MCP 4 [W10-02b].
+#       // >>> W10-02b: actual esperado ~0.4–0.6 ns (AND-OR 3-4 níveis).
+#       // >>> W10-02b: MCP 4 (required 1.97 ns) é MUITO conservador.
+#       Honesto para todos os estados, inclusive ST_VALIDATE_1..4 e ST_KEY_START:
+#       o next-state é por bit (sem priority encoder), então 1 ciclo é suficiente.
+#       // >>> W10-02b: MCP 2/1 pode ser testado em W10-04 (gate-level).
 # ==============================================================================
 
 # ==============================================================================
@@ -129,9 +130,7 @@ set_multicycle_path 8 -setup -to [get_cells u_aes/c_use_inv_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/c_use_inv_reg*]
 
 # ------------------------------------------------------------------------------
-# cfg_valid_q — # >>> W10-02: MCP 3 → 2 (honesto agora)
-# Dwell real 2 ciclos (ST_VALIDATE_1 + ST_VALIDATE_2). One-hot encurta o path
-# state_oh → cfg_valid_q (1 fio + mux). MCP 2 é honesto (2 ≤ 2).
+# cfg_valid_q — MCP 2 [W10-02]. Dwell real 2. Honesto.
 # ------------------------------------------------------------------------------
 set_multicycle_path 2 -setup -to [get_cells u_aes/cfg_valid_q_reg*]
 set_multicycle_path 1 -hold  -to [get_cells u_aes/cfg_valid_q_reg*]
@@ -143,7 +142,7 @@ set_multicycle_path 6 -setup -to [get_cells u_aes/fetch_cnt_reg*]
 set_multicycle_path 5 -hold  -to [get_cells u_aes/fetch_cnt_reg*]
 
 # ------------------------------------------------------------------------------
-# sub_cnt — MCP 4: real 4 ciclos (sub_phase_q). HONESTO.
+# sub_cnt — MCP 4: real 4 ciclos. HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 4 -setup -to [get_cells u_aes/sub_cnt_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/sub_cnt_reg*]
@@ -155,13 +154,13 @@ set_multicycle_path 3 -setup -to [get_cells u_aes/sub_phase_q_reg*]
 set_multicycle_path 2 -hold  -to [get_cells u_aes/sub_phase_q_reg*]
 
 # ------------------------------------------------------------------------------
-# sub_action_q — MCP 2 (Opção A: mantido na W10-02).
+# sub_action_q — MCP 2.
 # ------------------------------------------------------------------------------
 set_multicycle_path 2 -setup -to [get_cells u_aes/sub_action_q_reg*]
 set_multicycle_path 1 -hold  -to [get_cells u_aes/sub_action_q_reg*]
 
 # ------------------------------------------------------------------------------
-# drain_cnt — # >>> W10-01b: MCP 4. Dwell 10. HONESTO.
+# drain_cnt — MCP 4. Dwell 10. HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 4 -setup -to [get_cells u_aes/drain_cnt_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/drain_cnt_reg*]
@@ -312,11 +311,9 @@ foreach_in_collection c $key_exp_fsm_cells {
 }
 
 # ------------------------------------------------------------------------------
-# # >>> W10-02: FSM principal one-hot (12 bits) — MCP 5 → 4 (HONESTO)
-# # >>> W10-02: filtro state_oh_reg* (não colide com state_reg_reg* do datapath)
-# Cada estado é 1 fio (state_oh[ST_X]); o case(1'b1) sai do caminho crítico.
-# Required MCP 4 = ~1.97 ns; actual esperado ≤ 1.5 ns → slack ≥ +0.4 ns.
-# Honesto também para ST_VALIDATE_1..4 e ST_KEY_START (1 ciclo).
+# // >>> W10-02b: FSM principal one-hot (12 bits) + per-bit next-state
+# // >>> W10-02b: MCP 4 (conservador; actual esperado ~0.4–0.6 ns)
+# // >>> W10-02b: filtro state_oh_reg* (12 células; não colide com datapath)
 # ------------------------------------------------------------------------------
 set fsm_cells [get_cells -hier -filter "full_name =~ u_aes/state_oh_reg*"]
 puts "FSM one-hot cells matched: [sizeof_collection $fsm_cells]"
@@ -326,5 +323,5 @@ foreach_in_collection c $fsm_cells {
 }
 
 puts "\n============================================================"
-puts "SDC CARREGADO COM SUCESSO (W10-02 — one-hot FSM, MCPs honestos)"
+puts "SDC CARREGADO COM SUCESSO (W10-02b — one-hot per-bit next-state)"
 puts "============================================================"

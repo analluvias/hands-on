@@ -1,13 +1,12 @@
 // =============================================================================
-// minisoc_aes_top.sv — W10-02 (FSM one-hot, 12 bits, MCP 4 honesto)
+// minisoc_aes_top.sv — W10-02b (FSM one-hot + per-bit next-state)
 //
-// Mudanças vs. W10-01:
-//   // >>> W10-02: FSM one-hot (state_oh[11:0]) substitui state_t (4 bits).
-//   // >>> W10-02: case(state) → case(1'b1) com st_* (1 fio por estado).
-//   // >>> W10-02: state <= ST_X → state_oh <= 12'b1 << ST_X.
-//   // >>> W10-02: state == ST_X → st_X; state != ST_IDLE → ~st_idle.
-//   // >>> W10-02: reset state_oh <= 12'b1 (ST_IDLE = bit 0).
-//   // >>> W10-02: sub_action_q mantido (Opção A, conservadora).
+// Mudanças vs. W10-02:
+//   // >>> W10-02b: state_oh_next calculado POR BIT (sem priority encoder).
+//   // >>> W10-02b: case(1'b1) do state_oh REMOVIDO; next-state = AND-OR simples.
+//   // >>> W10-02b: state_oh registrado em always_ff separado (só captura next).
+//   // >>> W10-02b: ação (c_key, chain_reg, etc.) permanece em case(1'b1) com st_*.
+//   // >>> W10-02b: sub_action_q mantido (Opção A).
 //
 // Latência por bloco: ~480 ciclos (inalterada).
 // =============================================================================
@@ -128,8 +127,7 @@ module minisoc_aes_top (
     logic [3:0]  drain_cnt;      // 0..9 no ST_WRITE_DRAIN
 
     // =========================================================================
-    // // >>> W10-02: FSM one-hot (12 bits). Cada estado é 1 fio → state_oh[ST_X].
-    // // >>> W10-02: Elimina o decode combinacional do case(state) do caminho crítico.
+    // // >>> W10-02b: FSM one-hot (12 bits). Cada estado é 1 fio → state_oh[ST_X].
     // =========================================================================
     localparam int N_STATES = 12;
 
@@ -146,9 +144,9 @@ module minisoc_aes_top (
     localparam int ST_WRITE       = 10;
     localparam int ST_WRITE_DRAIN = 11;
 
-    logic [N_STATES-1:0] state_oh;   // one-hot: state_oh[ST_X] == 1 iff state==X
+    logic [N_STATES-1:0] state_oh;
 
-    // // >>> W10-02: Aliases de leitura (1 fio cada; sem decode)
+    // // >>> W10-02b: Aliases de leitura (1 fio cada; sem decode)
     wire st_idle        = state_oh[ST_IDLE];
     wire st_validate_1  = state_oh[ST_VALIDATE_1];
     wire st_validate_2  = state_oh[ST_VALIDATE_2];
@@ -213,7 +211,6 @@ module minisoc_aes_top (
     );
 
     // round_idx (combinacional)
-    // // >>> W10-02: state == ST_FETCH → st_fetch
     always_comb begin
         if (st_fetch && fetch_cnt == 3'd4)
             dp_round_idx = c_use_inv ? 4'd10 : 4'd0;
@@ -223,7 +220,6 @@ module minisoc_aes_top (
 
     // =========================================================================
     // Interface de memória
-    // // >>> W10-02: case(state) → case(1'b1) com st_fetch/st_write
     // =========================================================================
     always_comb begin
         mem_addr  = 10'd0;
@@ -251,7 +247,6 @@ module minisoc_aes_top (
 
     // =========================================================================
     // sub_phase_q (contador 0..3) — reset fora de FETCH/FETCH_PREP/ROUNDS
-    // // >>> W10-02: state == ST_X → st_X
     // =========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) sub_phase_q <= 2'd0;
@@ -263,21 +258,19 @@ module minisoc_aes_top (
 
     // =========================================================================
     // sub_action_q (pre-decode do state para ação em sub_cnt)
-    // // >>> W10-02: case(state) → case(1'b1) com st_* (Opção A: mantido)
     // =========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) sub_action_q <= 2'd0;
         else case (1'b1)
-            st_fetch:      sub_action_q <= 2'd1;  // toggle 0↔1
-            st_fetch_prep: sub_action_q <= 2'd2;  // increment
-            st_rounds:     sub_action_q <= 2'd2;  // increment
-            default:       sub_action_q <= 2'd0;  // hold
+            st_fetch:      sub_action_q <= 2'd1;
+            st_fetch_prep: sub_action_q <= 2'd2;
+            st_rounds:     sub_action_q <= 2'd2;
+            default:       sub_action_q <= 2'd0;
         endcase
     end
 
     // =========================================================================
     // sub_cnt apply block (gated by sub_tick)
-    // Path curto: sub_action_q → mux → sub_cnt.D. MCP 4 honesto.
     // =========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) sub_cnt <= 3'd0;
@@ -285,19 +278,62 @@ module minisoc_aes_top (
             case (sub_action_q)
                 2'd1: sub_cnt <= sub_cnt ^ 3'd1;
                 2'd2: sub_cnt <= (sub_cnt == 3'd7) ? 3'd0 : sub_cnt + 3'd1;
-                default: ;  // hold
+                default: ;
             endcase
         end
     end
 
     // =========================================================================
-    // FSM
-    // // >>> W10-02: case(state) → case(1'b1) com st_*; state <= ST_X → state_oh <= 12'b1 << ST_X
+    // // >>> W10-02b: LEAVE conditions (1 wire cada) + next-state POR BIT
+    // // >>> W10-02b: Elimina o priority encoder do case(1'b1) no state_oh.
+    // =========================================================================
+    wire leave_idle          = st_idle        && cmd_start_sync;
+    wire leave_validate_1    = st_validate_1;
+    wire leave_validate_2    = st_validate_2;
+    wire leave_validate_3    = st_validate_3;
+    wire leave_validate_4_ok = st_validate_4  && cfg_valid_q;
+    wire leave_validate_4_er = st_validate_4  && !cfg_valid_q;
+    wire leave_key_start     = st_key_start;
+    wire leave_key_wait      = st_key_wait    && key_ready;
+    wire leave_fetch         = st_fetch       && sub_tick && (sub_cnt == 3'd1) && (fetch_cnt == 3'd4);
+    wire leave_fetch_prep    = st_fetch_prep  && sub_tick && (sub_cnt == 3'd7);
+    wire leave_rounds        = st_rounds      && sub_tick && (sub_cnt == 3'd7) && (round_cnt == 4'd9);
+    wire leave_write         = st_write       && (write_cnt == 2'd3);
+    wire leave_write_drain   = st_write_drain && (drain_cnt == 4'd9);
+    wire drain_to_idle       = leave_write_drain &&  is_last_q;
+    wire drain_to_fetch      = leave_write_drain && !is_last_q;
+
+    logic [N_STATES-1:0] state_oh_next;
+    always_comb begin
+        state_oh_next = '0;
+        state_oh_next[ST_IDLE]        = (st_idle && !cmd_start_sync) || leave_validate_4_er || drain_to_idle;
+        state_oh_next[ST_VALIDATE_1]  = leave_idle;
+        state_oh_next[ST_VALIDATE_2]  = leave_validate_1;
+        state_oh_next[ST_VALIDATE_3]  = leave_validate_2;
+        state_oh_next[ST_VALIDATE_4]  = leave_validate_3;
+        state_oh_next[ST_KEY_START]   = leave_validate_4_ok;
+        state_oh_next[ST_KEY_WAIT]    = leave_key_start || (st_key_wait && !key_ready);
+        state_oh_next[ST_FETCH]       = leave_key_wait || drain_to_fetch || (st_fetch && !leave_fetch);
+        state_oh_next[ST_FETCH_PREP]  = leave_fetch || (st_fetch_prep && !leave_fetch_prep);
+        state_oh_next[ST_ROUNDS]      = leave_fetch_prep || (st_rounds && !leave_rounds);
+        state_oh_next[ST_WRITE]       = leave_rounds || (st_write && !leave_write);
+        state_oh_next[ST_WRITE_DRAIN] = leave_write || (st_write_drain && !leave_write_drain);
+    end
+
+    // =========================================================================
+    // // >>> W10-02b: state_oh registrado separado (só captura next)
+    // =========================================================================
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) state_oh <= 12'b1 << ST_IDLE;
+        else        state_oh <= state_oh_next;
+    end
+
+    // =========================================================================
+    // // >>> W10-02b: Ação (c_key, chain_reg, etc.) — case(1'b1) com st_*
+    // // >>> W10-02b: NÃO atualiza state_oh (transições vêm do next-state).
     // =========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            // // >>> W10-02: reset one-hot para ST_IDLE (bit 0)
-            state_oh         <= {{(N_STATES-1){1'b0}}, 1'b1};
             c_key            <= 128'd0;
             c_iv             <= 128'd0;
             c_counter        <= 64'd0;
@@ -338,23 +374,14 @@ module minisoc_aes_top (
                         done_q           <= 1'b0;
                         error_q          <= 1'b0;
                         blocks_remaining <= nb_s2;
-                        state_oh         <= 12'b1 << ST_VALIDATE_1;
                     end
                 end
 
-                st_validate_1: begin
-                    blocks_done_q <= 9'd0;
-                    state_oh      <= 12'b1 << ST_VALIDATE_2;
-                end
+                st_validate_1: blocks_done_q <= 9'd0;
 
-                st_validate_2: begin
-                    cfg_valid_q <= cfg_valid;
-                    state_oh    <= 12'b1 << ST_VALIDATE_3;
-                end
+                st_validate_2: cfg_valid_q <= cfg_valid;
 
-                st_validate_3: begin
-                    state_oh <= 12'b1 << ST_VALIDATE_4;
-                end
+                st_validate_3: ;  // nada
 
                 st_validate_4: begin
                     if (cfg_valid_q) begin
@@ -362,20 +389,15 @@ module minisoc_aes_top (
                         ctr_reg   <= c_counter;
                         block_idx <= 9'd0;
                         key_start <= 1'b1;
-                        state_oh  <= 12'b1 << ST_KEY_START;
                     end else begin
-                        error_q  <= 1'b1;
-                        state_oh <= 12'b1 << ST_IDLE;
+                        error_q <= 1'b1;
                     end
                 end
 
-                st_key_start: state_oh <= 12'b1 << ST_KEY_WAIT;
+                st_key_start: ;  // nada
 
                 st_key_wait: begin
-                    if (key_ready) begin
-                        fetch_cnt <= 3'd0;
-                        state_oh  <= 12'b1 << ST_FETCH;
-                    end
+                    if (key_ready) fetch_cnt <= 3'd0;
                 end
 
                 st_fetch: begin
@@ -385,10 +407,7 @@ module minisoc_aes_top (
                             3'd1: fetch_cnt <= 3'd2;
                             3'd2: fetch_cnt <= 3'd3;
                             3'd3: fetch_cnt <= 3'd4;
-                            3'd4: begin
-                                round_key_q <= dp_round_key;
-                                state_oh    <= 12'b1 << ST_FETCH_PREP;
-                            end
+                            3'd4: round_key_q <= dp_round_key;
                             default: fetch_cnt <= 3'd0;
                         endcase
                     end
@@ -399,7 +418,6 @@ module minisoc_aes_top (
                         state_reg   <= state_in_initial;
                         round_cnt   <= 4'd0;
                         round_idx_q <= c_use_inv ? 4'd9 : 4'd1;
-                        state_oh    <= 12'b1 << ST_ROUNDS;
                     end
                 end
 
@@ -409,7 +427,6 @@ module minisoc_aes_top (
                         if (round_cnt == 4'd9) begin
                             write_cnt <= 2'd0;
                             is_last_q <= (blocks_remaining == 9'd1);
-                            state_oh  <= 12'b1 << ST_WRITE;
                         end else begin
                             round_cnt   <= round_cnt + 4'd1;
                             round_idx_q <= c_use_inv ? (4'd8 - round_cnt)
@@ -419,48 +436,38 @@ module minisoc_aes_top (
                 end
 
                 st_write: begin
-                    if (write_cnt == 2'd3) begin
-                        drain_cnt <= 4'd0;
-                        state_oh  <= 12'b1 << ST_WRITE_DRAIN;
-                    end else begin
-                        write_cnt <= write_cnt + 2'd1;
-                    end
+                    if (write_cnt == 2'd3) drain_cnt <= 4'd0;
+                    else                   write_cnt <= write_cnt + 2'd1;
                 end
 
                 st_write_drain: begin
                     if (drain_cnt == 4'd9) begin
                         drain_cnt <= 4'd0;
-
-                        if (c_mode == 3'b001) begin
+                        if (c_mode == 3'b001)
                             chain_reg <= c_use_inv ? fetched_data : state_reg;
-                        end else if (c_mode == 3'b101) begin
+                        else if (c_mode == 3'b101)
                             ctr_reg <= ctr_reg + 64'd1;
-                        end
-
                         blocks_done_q <= block_idx + 9'd1;
-
                         if (is_last_q) begin
-                            done_q   <= 1'b1;
-                            state_oh <= 12'b1 << ST_IDLE;
+                            done_q <= 1'b1;
                         end else begin
                             block_idx        <= block_idx + 9'd1;
                             blocks_remaining <= blocks_remaining - 9'd1;
                             fetch_cnt        <= 3'd0;
-                            state_oh         <= 12'b1 << ST_FETCH;
                         end
                     end else begin
                         drain_cnt <= drain_cnt + 4'd1;
                     end
                 end
 
-                default: state_oh <= 12'b1 << ST_IDLE;
+                default: ;  // estado inválido: next-state logic não recupera
+                            // (se state_oh==0, next=0 → deadlock; reset resolve)
             endcase
         end
     end
 
     // =========================================================================
     // Enables de captura dos q*
-    // // >>> W10-02: (state == ST_FETCH) → st_fetch
     // =========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -490,7 +497,6 @@ module minisoc_aes_top (
         end
     end
 
-    // // >>> W10-02: (state != ST_IDLE) → ~st_idle
     assign status_busy        = ~st_idle;
     assign status_done        = done_q;
     assign status_error       = error_q;
