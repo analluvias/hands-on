@@ -1,14 +1,12 @@
 // =============================================================================
-// minisoc_aes_top.sv — W10-02b (FSM one-hot + per-bit next-state)
+// minisoc_aes_top.sv — W10-02c (FSM one-hot + per-bit + unique case)
 //
-// Mudanças vs. W10-02:
-//   // >>> W10-02b: state_oh_next calculado POR BIT (sem priority encoder).
-//   // >>> W10-02b: case(1'b1) do state_oh REMOVIDO; next-state = AND-OR simples.
-//   // >>> W10-02b: state_oh registrado em always_ff separado (só captura next).
-//   // >>> W10-02b: ação (c_key, chain_reg, etc.) permanece em case(1'b1) com st_*.
-//   // >>> W10-02b: sub_action_q mantido (Opção A).
-//
-// Latência por bloco: ~480 ciclos (inalterada).
+// Mudanças vs. W10-02b:
+//   // >>> W10-02c: case (1'b1) → unique case (1'b1) no always_ff de ações
+//   // >>> W10-02c: case (1'b1) → unique case (1'b1) no sub_action_q
+//   // >>> W10-02c: case (1'b1) → unique case (1'b1) no mem_addr/mem_wdata
+//   // >>> W10-02c: unique case elimina priority chain sobre os 12 estados;
+//   //              path state_oh[5]→blocks_remaining (falso) desaparece.
 // =============================================================================
 
 `default_nettype none
@@ -122,13 +120,10 @@ module minisoc_aes_top (
     logic        cfg_valid_q;
     logic [8:0]  blocks_remaining;
 
-    logic [1:0]  sub_phase_q;    // 0..3 divisor de 4 ciclos
-    logic [1:0]  sub_action_q;   // 0=hold, 1=toggle, 2=inc
-    logic [3:0]  drain_cnt;      // 0..9 no ST_WRITE_DRAIN
+    logic [1:0]  sub_phase_q;
+    logic [1:0]  sub_action_q;
+    logic [3:0]  drain_cnt;
 
-    // =========================================================================
-    // // >>> W10-02b: FSM one-hot (12 bits). Cada estado é 1 fio → state_oh[ST_X].
-    // =========================================================================
     localparam int N_STATES = 12;
 
     localparam int ST_IDLE        = 0;
@@ -146,7 +141,6 @@ module minisoc_aes_top (
 
     logic [N_STATES-1:0] state_oh;
 
-    // // >>> W10-02b: Aliases de leitura (1 fio cada; sem decode)
     wire st_idle        = state_oh[ST_IDLE];
     wire st_validate_1  = state_oh[ST_VALIDATE_1];
     wire st_validate_2  = state_oh[ST_VALIDATE_2];
@@ -220,13 +214,15 @@ module minisoc_aes_top (
 
     // =========================================================================
     // Interface de memória
+    // // >>> W10-02c: case → unique case (elimina priority chain de 2 labels)
     // =========================================================================
     always_comb begin
         mem_addr  = 10'd0;
         mem_wdata = 32'd0;
         mem_wr_en = 1'b0;
 
-        case (1'b1)
+        // >>> W10-02c: unique case (1'b1) — st_fetch/st_write são exclusivos
+        unique case (1'b1)
             st_fetch: begin
                 mem_addr  = block_base + {7'd0, fetch_cnt};
                 mem_wr_en = 1'b0;
@@ -234,7 +230,7 @@ module minisoc_aes_top (
             st_write: begin
                 mem_addr  = block_base + {8'd0, write_cnt};
                 mem_wr_en = 1'b1;
-                case (write_cnt)
+                unique case (write_cnt)
                     2'd0: mem_wdata = final_data[127:96];
                     2'd1: mem_wdata = final_data[95:64];
                     2'd2: mem_wdata = final_data[63:32];
@@ -258,10 +254,12 @@ module minisoc_aes_top (
 
     // =========================================================================
     // sub_action_q (pre-decode do state para ação em sub_cnt)
+    // // >>> W10-02c: case → unique case (elimina priority chain de 3 labels)
     // =========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) sub_action_q <= 2'd0;
-        else case (1'b1)
+        // >>> W10-02c: unique case
+        else unique case (1'b1)
             st_fetch:      sub_action_q <= 2'd1;
             st_fetch_prep: sub_action_q <= 2'd2;
             st_rounds:     sub_action_q <= 2'd2;
@@ -275,7 +273,7 @@ module minisoc_aes_top (
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) sub_cnt <= 3'd0;
         else if (sub_tick) begin
-            case (sub_action_q)
+            unique case (sub_action_q)
                 2'd1: sub_cnt <= sub_cnt ^ 3'd1;
                 2'd2: sub_cnt <= (sub_cnt == 3'd7) ? 3'd0 : sub_cnt + 3'd1;
                 default: ;
@@ -285,7 +283,6 @@ module minisoc_aes_top (
 
     // =========================================================================
     // // >>> W10-02b: LEAVE conditions (1 wire cada) + next-state POR BIT
-    // // >>> W10-02b: Elimina o priority encoder do case(1'b1) no state_oh.
     // =========================================================================
     wire leave_idle          = st_idle        && cmd_start_sync;
     wire leave_validate_1    = st_validate_1;
@@ -320,9 +317,6 @@ module minisoc_aes_top (
         state_oh_next[ST_WRITE_DRAIN] = leave_write || (st_write_drain && !leave_write_drain);
     end
 
-    // =========================================================================
-    // // >>> W10-02b: state_oh registrado separado (só captura next)
-    // =========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) state_oh <= 12'b1 << ST_IDLE;
         else        state_oh <= state_oh_next;
@@ -330,7 +324,8 @@ module minisoc_aes_top (
 
     // =========================================================================
     // // >>> W10-02b: Ação (c_key, chain_reg, etc.) — case(1'b1) com st_*
-    // // >>> W10-02b: NÃO atualiza state_oh (transições vêm do next-state).
+    // // >>> W10-02c: unique case (1'b1) — elimina priority chain de 12 estados
+    // // >>> W10-02c: path state_oh[5]→blocks_remaining (falso) desaparece
     // =========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -361,7 +356,8 @@ module minisoc_aes_top (
         end else begin
             key_start <= 1'b0;
 
-            case (1'b1)
+            // >>> W10-02c: unique case (1'b1) — one-hot → paralelo (sem priority)
+            unique case (1'b1)
                 st_idle: begin
                     if (cmd_start_sync) begin
                         c_key            <= key_s2;
@@ -381,7 +377,7 @@ module minisoc_aes_top (
 
                 st_validate_2: cfg_valid_q <= cfg_valid;
 
-                st_validate_3: ;  // nada
+                st_validate_3: ;
 
                 st_validate_4: begin
                     if (cfg_valid_q) begin
@@ -394,7 +390,7 @@ module minisoc_aes_top (
                     end
                 end
 
-                st_key_start: ;  // nada
+                st_key_start: ;
 
                 st_key_wait: begin
                     if (key_ready) fetch_cnt <= 3'd0;
@@ -402,7 +398,7 @@ module minisoc_aes_top (
 
                 st_fetch: begin
                     if (sub_tick && sub_cnt == 3'd1) begin
-                        case (fetch_cnt)
+                        unique case (fetch_cnt)
                             3'd0: fetch_cnt <= 3'd1;
                             3'd1: fetch_cnt <= 3'd2;
                             3'd2: fetch_cnt <= 3'd3;
@@ -460,8 +456,7 @@ module minisoc_aes_top (
                     end
                 end
 
-                default: ;  // estado inválido: next-state logic não recupera
-                            // (se state_oh==0, next=0 → deadlock; reset resolve)
+                default: ;
             endcase
         end
     end

@@ -1,12 +1,9 @@
 // =============================================================================
-// minisoc_aes_key_exp.sv — S8-10 (fix MCP 3 honesto via ST_KEY_WAIT4)
+// minisoc_aes_key_exp.sv — S8-10 + W10-02c (unique case)
 //
-// Mudanças vs. S8-9:
-//   - ST_KEY_WAIT4 adicionado (7 → 8 estados, ainda 3 bits)
-//   - XOR chain agora tem 3 ciclos reais (SBOX → WAIT3 → WAIT4 → XOR)
-//   - MCP 3 em rk_bank/w_prev passa a ser HONESTO (real = 3)
-//
-// Latência: 60 ciclos (era 50). BlockGuide não especifica latência.
+// Mudança W10-02c: case (state) → unique case (state) no always_ff do FSM.
+//   // >>> W10-02c: unique case elimina priority chain de 8 estados.
+//   //              path state_reg[1]→state_reg[2] encurta ~2x.
 // =============================================================================
 
 module minisoc_aes_key_exp (
@@ -25,7 +22,7 @@ module minisoc_aes_key_exp (
         ST_KEY_WAIT2 = 3'd2,
         ST_KEY_SBOX  = 3'd3,
         ST_KEY_WAIT3 = 3'd4,
-        ST_KEY_WAIT4 = 3'd5,   // NOVO: +1 ciclo antes do XOR (MCP 3 honesto)
+        ST_KEY_WAIT4 = 3'd5,
         ST_KEY_XOR   = 3'd6,
         ST_KEY_DONE  = 3'd7
     } key_exp_state_t;
@@ -42,7 +39,6 @@ module minisoc_aes_key_exp (
         return b[7] ? ((b << 1) ^ 8'h1B) : (b << 1);
     endfunction
 
-    // S-box comb (lê w_prev)
     wire [31:0] w_cw3   = w_prev[31:0];
     wire [31:0] rot_cw3 = {w_cw3[23:0], w_cw3[31:24]};
     wire [7:0]  sb0, sb1, sb2, sb3;
@@ -52,7 +48,6 @@ module minisoc_aes_key_exp (
     minisoc_aes_sbox u_sb3 (.in(rot_cw3[ 7: 0]), .out(sb3));
     wire [31:0] sub_word_comb = {sb0, sb1, sb2, sb3};
 
-    // XOR tree (lê sub_word_q)
     wire [31:0] w_cw0 = w_prev[127:96];
     wire [31:0] w_cw1 = w_prev[95:64];
     wire [31:0] w_cw2 = w_prev[63:32];
@@ -64,7 +59,8 @@ module minisoc_aes_key_exp (
     wire [127:0] new_rk = {nw0, nw1, nw2, nw3};
 
     // -------------------------------------------------------------------------
-    // CONTROL FSM (com async reset)
+    // CONTROL FSM
+    // // >>> W10-02c: case → unique case (elimina priority chain de 8 estados)
     // -------------------------------------------------------------------------
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -73,7 +69,8 @@ module minisoc_aes_key_exp (
             rcon       <= 8'h01;
             sub_word_q <= 32'd0;
         end else begin
-            case (state)
+            // >>> W10-02c: unique case (state)
+            unique case (state)
                 ST_KEY_IDLE, ST_KEY_DONE: begin
                     if (start) begin
                         rcon  <= 8'h01;
@@ -90,8 +87,8 @@ module minisoc_aes_key_exp (
                     state      <= ST_KEY_WAIT3;
                 end
 
-                ST_KEY_WAIT3: state <= ST_KEY_WAIT4;   // NOVO: +1 ciclo
-                ST_KEY_WAIT4: state <= ST_KEY_XOR;     // NOVO
+                ST_KEY_WAIT3: state <= ST_KEY_WAIT4;
+                ST_KEY_WAIT4: state <= ST_KEY_XOR;
 
                 ST_KEY_XOR: begin
                     rcon <= xtime(rcon);
@@ -108,10 +105,6 @@ module minisoc_aes_key_exp (
         end
     end
 
-    // -------------------------------------------------------------------------
-    // DATA BANK: rk_bank e w_prev (SEM async reset)
-    // Split elimina path ready_q→rst_n→rk_bank.
-    // -------------------------------------------------------------------------
     always_ff @(posedge clk) begin
         if ((state == ST_KEY_IDLE || state == ST_KEY_DONE) && start) begin
             rk_bank[0] <= key_in;
@@ -122,7 +115,6 @@ module minisoc_aes_key_exp (
         end
     end
 
-    // Mux 11:1 de round_key
     always_comb begin
         case (round_idx)
             4'd0 :   round_key = rk_bank[0];
