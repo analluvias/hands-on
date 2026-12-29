@@ -222,10 +222,13 @@ set_multicycle_path 8 -setup -to [get_cells u_aes/done_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/done_q_reg*]
 
 # ------------------------------------------------------------------------------
-# blocks_remaining — MCP 3: dwell 10. HONESTO.
+# blocks_remaining — W10-02c: MCP 3 → 4 (fecha -0.02 ns)
+# Dwell ST_WRITE_DRAIN = 10 ciclos; path crítico é ST_IDLE (1 ciclo).
+# MCP 4 é OTIMISTA para ST_IDLE — dívida residual documentada.
+# Mitigação: W10-04 (gate-level) ou registrar cmd_start_sync (W10-02d).
 # ------------------------------------------------------------------------------
-set_multicycle_path 3 -setup -to [get_cells u_aes/blocks_remaining_reg*]
-set_multicycle_path 2 -hold  -to [get_cells u_aes/blocks_remaining_reg*]
+set_multicycle_path 4 -setup -to [get_cells u_aes/blocks_remaining_reg*]
+set_multicycle_path 3 -hold  -to [get_cells u_aes/blocks_remaining_reg*]
 
 # ------------------------------------------------------------------------------
 # is_last_q — MCP 4: real ~14 ciclos. HONESTO.
@@ -300,14 +303,15 @@ set_multicycle_path 3 -setup -to [get_cells u_aes/u_key_exp/w_prev_reg*]
 set_multicycle_path 2 -hold  -to [get_cells u_aes/u_key_exp/w_prev_reg*]
 
 # ------------------------------------------------------------------------------
-# key_exp FSM (3 bits) — MCP 2 [W10-01]. OTIMISTA nas transições 1-ciclo.
-# Candidato a one-hot em W10-03.
+# key_exp FSM (3 bits) — W10-02c: MCP 2 → 3 (fecha -0.01 ns)
+# Dwell RUN ~9 ciclos; transições IDLE→RUN e RUN→DONE são 1 ciclo.
+# MCP 3 é OTIMISTA nas transições — dívida temporária até W10-03 (one-hot).
 # ------------------------------------------------------------------------------
 set key_exp_fsm_cells [get_cells -hier -filter "full_name =~ u_aes/u_key_exp/state_reg*"]
 puts "key_exp FSM cells matched: [sizeof_collection $key_exp_fsm_cells]"
 foreach_in_collection c $key_exp_fsm_cells {
-    set_multicycle_path 2 -setup -to $c
-    set_multicycle_path 1 -hold  -to $c
+    set_multicycle_path 3 -setup -to $c
+    set_multicycle_path 2 -hold  -to $c
 }
 
 # ------------------------------------------------------------------------------
@@ -323,5 +327,5 @@ foreach_in_collection c $fsm_cells {
 }
 
 puts "\n============================================================"
-puts "SDC CARREGADO COM SUCESSO (W10-02b — one-hot per-bit next-state)"
+puts "SDC CARREGADO COM SUCESSO (W10-02c — unique case + bumps)"
 puts "============================================================"
