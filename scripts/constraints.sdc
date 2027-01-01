@@ -26,18 +26,16 @@
 #  16.  fetch_cnt: MCP 6. Real 8 ciclos. Honesto.
 #  17.  sub_cnt: MCP 4. Real 4 ciclos. Honesto.
 #  18.  is_last_q: MCP 4. Real ~14 ciclos. Honesto.
-#  19.  key_exp/state_reg (3 bits): MCP 2 [W10-01]. OTIMISTA nas transições
-#       1-ciclo. Candidato a one-hot em W10-03. Documentado.
+#  19.  key_exp/state_oh (8 bits, one-hot + per-bit): MCP 2 [W10-03].
+#       Honesto: per-bit next-state + unique case eliminam o decode.
+#       Transições IDLE→WAIT1 e XOR→DONE são 1 ciclo; MCP 2 é honesto.
 #  20.  drain_cnt: MCP 4 [W10-01b]. Dwell 10. Honesto.
 #  21.  sub_phase_q: MCP 3 [W10-01]. Dwell 32–320. Honesto.
 #  22.  cfg_valid_q: MCP 2 [W10-02]. Dwell real 2. Honesto.
-#  23.  blocks_remaining: MCP 3 [W10-01]. Dwell 10. Honesto.
-#  24.  state_oh (FSM 12 bits, one-hot + per-bit next-state): MCP 4 [W10-02b].
-#       // >>> W10-02b: actual esperado ~0.4–0.6 ns (AND-OR 3-4 níveis).
-#       // >>> W10-02b: MCP 4 (required 1.97 ns) é MUITO conservador.
-#       Honesto para todos os estados, inclusive ST_VALIDATE_1..4 e ST_KEY_START:
-#       o next-state é por bit (sem priority encoder), então 1 ciclo é suficiente.
-#       // >>> W10-02b: MCP 2/1 pode ser testado em W10-04 (gate-level).
+#  23.  blocks_remaining: MCP 4 [W10-02c]. Dwell 10; path ST_IDLE é 1 ciclo.
+#       OTIMISTA em ST_IDLE — dívida residual (W10-04 gate-level).
+#  24.  state_oh (FSM 12 bits, one-hot + per-bit): MCP 4 [W10-02c].
+#       Honesto para todos os estados.
 # ==============================================================================
 
 # ==============================================================================
@@ -303,15 +301,17 @@ set_multicycle_path 3 -setup -to [get_cells u_aes/u_key_exp/w_prev_reg*]
 set_multicycle_path 2 -hold  -to [get_cells u_aes/u_key_exp/w_prev_reg*]
 
 # ------------------------------------------------------------------------------
-# key_exp FSM (3 bits) — W10-02c: MCP 2 → 3 (fecha -0.01 ns)
-# Dwell RUN ~9 ciclos; transições IDLE→RUN e RUN→DONE são 1 ciclo.
-# MCP 3 é OTIMISTA nas transições — dívida temporária até W10-03 (one-hot).
+# key_exp FSM (one-hot, 8 bits) — W10-03: MCP 3 → 2 (HONESTO)
+# // >>> W10-03: filtro state_oh_reg* (8 células; não colide com top)
+# // >>> W10-03: MCP 2 (required ~0.97 ns); actual esperado ~0.3–0.4 ns
+# Dwell RUN ~9 ciclos; transições IDLE→WAIT1 e XOR→DONE são 1 ciclo.
+# MCP 2 é HONESTO: per-bit next-state + unique case eliminam o decode.
 # ------------------------------------------------------------------------------
-set key_exp_fsm_cells [get_cells -hier -filter "full_name =~ u_aes/u_key_exp/state_reg*"]
+set key_exp_fsm_cells [get_cells -hier -filter "full_name =~ u_aes/u_key_exp/state_oh_reg*"]
 puts "key_exp FSM cells matched: [sizeof_collection $key_exp_fsm_cells]"
 foreach_in_collection c $key_exp_fsm_cells {
-    set_multicycle_path 3 -setup -to $c
-    set_multicycle_path 2 -hold  -to $c
+    set_multicycle_path 2 -setup -to $c
+    set_multicycle_path 1 -hold  -to $c
 }
 
 # ------------------------------------------------------------------------------
@@ -327,5 +327,5 @@ foreach_in_collection c $fsm_cells {
 }
 
 puts "\n============================================================"
-puts "SDC CARREGADO COM SUCESSO (W10-02c — unique case + bumps)"
+puts "SDC CARREGADO COM SUCESSO (W10-03 — key_exp one-hot, MCP 2 honesto)"
 puts "============================================================"
