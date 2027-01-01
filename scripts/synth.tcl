@@ -96,6 +96,12 @@ change_names -rules verilog -hierarchy
 write -format verilog -hierarchy -output ./syn/minisoc_top_syn.v
 write -format ddc     -hierarchy -output ./syn/minisoc_top_syn.ddc
 
+# >>> W10-04: SDF para gate-level simulation (VCS)
+# -version 2.1: compatível com VCS
+# -context verilog: anotação no netlist Verilog
+# -load_delay cell: inclui delays de célula (não só interconnect)
+write_sdf -version 2.1 -context verilog -load_delay cell ./syn/minisoc_top_syn.sdf
+
 # 10. Fechamento do SVF (recomendado para formal)
 set_svf -off
 
