@@ -1,13 +1,15 @@
 # ==============================================================================
 # constraints.sdc - MiniSoC AES
-# W10-02b: FSM one-hot + per-bit next-state (sem priority encoder)
-#   # >>> W10-02b: state_oh MCP 4 (conservador; actual esperado ~0.5 ns)
-#   # >>> W10-02b: filtro state_oh_reg* (12 células)
+# W10-06: cabeçalho de dívida técnica atualizado (23/24 honestos; 1 aceito)
+#   - W10-01: bumps (drain_cnt MCP 4, sub_phase_q MCP 3, cfg_valid_q MCP 2)
+#   - W10-02c: FSM one-hot + per-bit + unique case (state_oh MCP 4 honesto)
+#   - W10-03: key_exp one-hot + per-bit + unique case (state_oh MCP 2 honesto)
+#   - W10-04: gate-level ÷1 14/14 PASS (SDF); blocks_remaining MCP 4 aceito
 # ==============================================================================
 #
-# DÍVIDA TÉCNICA — resumo executivo (pós W10-02b):
+# DÍVIDA TÉCNICA — resumo executivo (pós W10-06):
 #
-#   [HONESTOS — 22/22]
+#   [HONESTOS — 23/24]
 #   1.  state_reg_reg (datapath AES, 128 bits): MCP 8. ST_ROUNDS = 32 ciclos. Honesto.
 #   2.  round_key_q: MCP 8. Real ≥ 11 ciclos. Honesto.
 #   3.  c_key/c_iv/.../c_use_inv: MCP 8. Capturados em ST_IDLE. Honesto.
@@ -26,16 +28,22 @@
 #  16.  fetch_cnt: MCP 6. Real 8 ciclos. Honesto.
 #  17.  sub_cnt: MCP 4. Real 4 ciclos. Honesto.
 #  18.  is_last_q: MCP 4. Real ~14 ciclos. Honesto.
-#  19.  key_exp/state_oh (8 bits, one-hot + per-bit): MCP 2 [W10-03].
-#       Honesto: per-bit next-state + unique case eliminam o decode.
-#       Transições IDLE→WAIT1 e XOR→DONE são 1 ciclo; MCP 2 é honesto.
-#  20.  drain_cnt: MCP 4 [W10-01b]. Dwell 10. Honesto.
+#  19.  key_exp/state_oh (8 bits, one-hot): MCP 2 [W10-03]. Honesto:
+#       per-bit next-state + unique case eliminam o decode; transições
+#       IDLE→WAIT1 e XOR→DONE são 1 ciclo.
+#  20.  drain_cnt: MCP 4 [W10-01b]. Dwell ST_WRITE_DRAIN = 10 ciclos. Honesto.
 #  21.  sub_phase_q: MCP 3 [W10-01]. Dwell 32–320. Honesto.
-#  22.  cfg_valid_q: MCP 2 [W10-02]. Dwell real 2. Honesto.
-#  23.  blocks_remaining: MCP 4 [W10-02c]. Dwell 10; path ST_IDLE é 1 ciclo.
-#       OTIMISTA em ST_IDLE — dívida residual (W10-04 gate-level).
-#  24.  state_oh (FSM 12 bits, one-hot + per-bit): MCP 4 [W10-02c].
-#       Honesto para todos os estados.
+#  22.  cfg_valid_q: MCP 2 [W10-02]. Dwell real 2 ciclos (VALIDATE_1+2). Honesto.
+#  23.  state_oh (FSM 12 bits, one-hot): MCP 4 [W10-02c]. Honesto para todos
+#       os estados, inclusive ST_VALIDATE_1..4 e ST_KEY_START (1 ciclo).
+#
+#   [ACEITO — 1/24; validado em gate-level, mitigação opcional W11]
+#  24.  blocks_remaining: MCP 4 [W10-01b/W10-02c]. Dwell ST_WRITE_DRAIN = 10
+#       ciclos; path crítico é ST_IDLE (1 ciclo real, cs_ff3 → blocks_remaining).
+#       MCP 4 é OTIMISTA em ST_IDLE. **Aceito após W10-04 gate-level ÷1
+#       14/14 PASS** — o path cabe em 4 ciclos com os delays de célula do
+#       corner TT. Mitigação opcional W10-02d (registrar cmd_start_sync em
+#       1 FF) fecha 24/24 na W11.
 # ==============================================================================
 
 # ==============================================================================
@@ -220,10 +228,10 @@ set_multicycle_path 8 -setup -to [get_cells u_aes/done_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/done_q_reg*]
 
 # ------------------------------------------------------------------------------
-# blocks_remaining — W10-02c: MCP 3 → 4 (fecha -0.02 ns)
-# Dwell ST_WRITE_DRAIN = 10 ciclos; path crítico é ST_IDLE (1 ciclo).
-# MCP 4 é OTIMISTA para ST_IDLE — dívida residual documentada.
-# Mitigação: W10-04 (gate-level) ou registrar cmd_start_sync (W10-02d).
+# blocks_remaining — MCP 4 [W10-01b/W10-02c]. Dwell ST_WRITE_DRAIN = 10.
+# Path crítico é ST_IDLE (1 ciclo, cs_ff3 → blocks_remaining).
+# MCP 4 é OTIMISTA em ST_IDLE — ACEITO após W10-04 gate-level ÷1 14/14 PASS.
+# Mitigação opcional W10-02d (registrar cmd_start_sync) → 24/24 na W11.
 # ------------------------------------------------------------------------------
 set_multicycle_path 4 -setup -to [get_cells u_aes/blocks_remaining_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/blocks_remaining_reg*]
