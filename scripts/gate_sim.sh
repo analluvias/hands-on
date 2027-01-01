@@ -17,7 +17,7 @@ TB=tb/minisoc_top_e2e_tb.sv
 STDCELL_V=/Tools/PDK/SAED32/EDK_Digital/lib/stdcell_rvt/verilog/saed32nm.v
 MEM_BEHAV=rtl/minisoc_mem/minisoc_memory.sv
 PLL_BEHAV=rtl/minisoc_pll/minisoc_pll_mock.sv
-MEM_WRAPPER=syn/minisoc_memory_wrapper.sv
+MEM_WRAPPER=wrappers/minisoc_memory_wrapper.sv
 
 echo "=== Gate-level sim: PLL_DIV=$PLL_DIV ==="
 echo "Netlist raw: $NETLIST_RAW"
