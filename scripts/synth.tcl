@@ -9,6 +9,10 @@
 #   - report_constraint com catch (evita erro quando não há violações)
 #   - change_names antes do write (limpa warnings VO-1)
 #   - Exporta também .ddc para inspeção posterior
+# W10-04:
+#   - write_sdf para gate-level simulation (VCS)
+#   - remove bloco duplicado de write (netlist/ddc)
+#   - remove debug de state_oh (já confirmado na W10-02c)
 # ============================================================
 
 # 0. Setup inicial
@@ -65,13 +69,6 @@ puts "CARREGANDO SDC..."
 puts "============================================================"
 source ./scripts/constraints.sdc
 
-
-# # >>> W10-02: debug de nomes das células one-hot (remover após confirmar)
-puts "=== DEBUG W10-02: células state_oh ==="
-foreach_in_collection c [get_cells -hier -filter "full_name =~ *state_oh*"] {
-    puts "  [get_attribute $c full_name]"
-}
-
 # 6. Síntese
 puts "\n============================================================"
 puts "INICIANDO COMPILE_ULTRA..."
@@ -92,15 +89,11 @@ catch { report_timing -delay_type min -max_paths 20 > ./syn/hold_violations.rpt 
 # 8. Limpa nomes (evita warnings VO-1 no write)
 change_names -rules verilog -hierarchy
 
-# 9. Netlist final
+# 9. Netlist final (uma vez só; bloco duplicado removido na W10-04)
 write -format verilog -hierarchy -output ./syn/minisoc_top_syn.v
 write -format ddc     -hierarchy -output ./syn/minisoc_top_syn.ddc
 
-# 9. Netlist final
-write -format verilog -hierarchy -output ./syn/minisoc_top_syn.v
-write -format ddc     -hierarchy -output ./syn/minisoc_top_syn.ddc
-
-# >>> W10-04: SDF para gate-level simulation (VCS)
+# 9b. >>> W10-04: SDF para gate-level simulation (VCS)
 write_sdf -version 2.1 -context verilog -load_delay cell ./syn/minisoc_top_syn.sdf
 
 # 10. Fechamento do SVF (recomendado para formal)
