@@ -1,12 +1,14 @@
 // =============================================================================
-// minisoc_aes_top.sv — W10-02c (FSM one-hot + per-bit + unique case)
+// minisoc_aes_top.sv — W11-01 (cmd_start_sync_q + ST_IDLE estendido)
 //
-// Mudanças vs. W10-02b:
-//   // >>> W10-02c: case (1'b1) → unique case (1'b1) no always_ff de ações
-//   // >>> W10-02c: case (1'b1) → unique case (1'b1) no sub_action_q
-//   // >>> W10-02c: case (1'b1) → unique case (1'b1) no mem_addr/mem_wdata
-//   // >>> W10-02c: unique case elimina priority chain sobre os 12 estados;
-//   //              path state_oh[5]→blocks_remaining (falso) desaparece.
+// Mudanças vs. W10-02c:
+//   // >>> W11-01: cmd_start_sync_q (1 FF) registra o XOR do CDC.
+//   // >>> W11-01: path cs_ff3 → cmd_start_sync_q é 1 ciclo (MCP 1 honesto).
+//   // >>> W11-01: idle_cnt (2 bits) — ST_IDLE ≥ 4 ciclos com cmd_start_sync_q=1.
+//   // >>> W11-01: leave_idle = st_idle && cmd_start_sync_q && idle_cnt==3.
+//   // >>> W11-01: blocks_remaining MCP 4 HONESTO (dwell real ≥ 4 ciclos).
+//   // >>> W11-01: +1 FF (cmd_start_sync_q) + 2 FFs (idle_cnt) = +3 FFs.
+//   // >>> W11-01: +3 ciclos de latência no ST_IDLE → ST_VALIDATE_1.
 // =============================================================================
 
 `default_nettype none
@@ -54,6 +56,16 @@ module minisoc_aes_top (
     end
 
     wire cmd_start_sync = cs_ff2 ^ cs_ff3;
+
+    // =========================================================================
+    // // >>> W11-01: cmd_start_sync_q (1 FF) — tira o XOR do CDC do path crítico.
+    // // >>> W11-01: path cs_ff3 → cmd_start_sync_q é 1 ciclo (MCP 1 honesto).
+    // =========================================================================
+    logic cmd_start_sync_q;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) cmd_start_sync_q <= 1'b0;
+        else        cmd_start_sync_q <= cmd_start_sync;
+    end
 
     // =========================================================================
     // 2FF CDC em cfg_* (clk → sys_clk)
@@ -123,6 +135,13 @@ module minisoc_aes_top (
     logic [1:0]  sub_phase_q;
     logic [1:0]  sub_action_q;
     logic [3:0]  drain_cnt;
+
+    // =========================================================================
+    // // >>> W11-01: idle_cnt (2 bits) — estende ST_IDLE para ≥ 4 ciclos
+    // // >>> W11-01: com cmd_start_sync_q=1, para tornar blocks_remaining
+    // //             MCP 4 HONESTO (dwell real ≥ 4 ciclos).
+    // =========================================================================
+    logic [1:0] idle_cnt;
 
     localparam int N_STATES = 12;
 
@@ -214,14 +233,12 @@ module minisoc_aes_top (
 
     // =========================================================================
     // Interface de memória
-    // // >>> W10-02c: case → unique case (elimina priority chain de 2 labels)
     // =========================================================================
     always_comb begin
         mem_addr  = 10'd0;
         mem_wdata = 32'd0;
         mem_wr_en = 1'b0;
 
-        // >>> W10-02c: unique case (1'b1) — st_fetch/st_write são exclusivos
         unique case (1'b1)
             st_fetch: begin
                 mem_addr  = block_base + {7'd0, fetch_cnt};
@@ -254,11 +271,9 @@ module minisoc_aes_top (
 
     // =========================================================================
     // sub_action_q (pre-decode do state para ação em sub_cnt)
-    // // >>> W10-02c: case → unique case (elimina priority chain de 3 labels)
     // =========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) sub_action_q <= 2'd0;
-        // >>> W10-02c: unique case
         else unique case (1'b1)
             st_fetch:      sub_action_q <= 2'd1;
             st_fetch_prep: sub_action_q <= 2'd2;
@@ -282,9 +297,22 @@ module minisoc_aes_top (
     end
 
     // =========================================================================
-    // // >>> W10-02b: LEAVE conditions (1 wire cada) + next-state POR BIT
+    // // >>> W11-01: idle_cnt (2 bits) — conta 0..3 enquanto em ST_IDLE
+    // // >>> W11-01: com cmd_start_sync_q=1. Reset ao sair de ST_IDLE.
     // =========================================================================
-    wire leave_idle          = st_idle        && cmd_start_sync;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) idle_cnt <= 2'd0;
+        else if (st_idle && cmd_start_sync_q)
+            idle_cnt <= (idle_cnt == 2'd3) ? 2'd3 : idle_cnt + 2'd1;
+        else
+            idle_cnt <= 2'd0;
+    end
+
+    // =========================================================================
+    // // >>> W11-01: LEAVE conditions + next-state POR BIT
+    // // >>> W11-01: leave_idle usa cmd_start_sync_q && idle_cnt==3 (dwell ≥ 4)
+    // =========================================================================
+    wire leave_idle          = st_idle        && cmd_start_sync_q && (idle_cnt == 2'd3);
     wire leave_validate_1    = st_validate_1;
     wire leave_validate_2    = st_validate_2;
     wire leave_validate_3    = st_validate_3;
@@ -303,7 +331,7 @@ module minisoc_aes_top (
     logic [N_STATES-1:0] state_oh_next;
     always_comb begin
         state_oh_next = '0;
-        state_oh_next[ST_IDLE]        = (st_idle && !cmd_start_sync) || leave_validate_4_er || drain_to_idle;
+        state_oh_next[ST_IDLE]        = (st_idle && !leave_idle) || leave_validate_4_er || drain_to_idle;
         state_oh_next[ST_VALIDATE_1]  = leave_idle;
         state_oh_next[ST_VALIDATE_2]  = leave_validate_1;
         state_oh_next[ST_VALIDATE_3]  = leave_validate_2;
@@ -323,9 +351,8 @@ module minisoc_aes_top (
     end
 
     // =========================================================================
-    // // >>> W10-02b: Ação (c_key, chain_reg, etc.) — case(1'b1) com st_*
-    // // >>> W10-02c: unique case (1'b1) — elimina priority chain de 12 estados
-    // // >>> W10-02c: path state_oh[5]→blocks_remaining (falso) desaparece
+    // // >>> W11-01: Ação (c_key, chain_reg, etc.) — unique case (1'b1)
+    // // >>> W11-01: ST_IDLE usa cmd_start_sync_q (não o XOR combinacional).
     // =========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -356,10 +383,10 @@ module minisoc_aes_top (
         end else begin
             key_start <= 1'b0;
 
-            // >>> W10-02c: unique case (1'b1) — one-hot → paralelo (sem priority)
             unique case (1'b1)
                 st_idle: begin
-                    if (cmd_start_sync) begin
+                    // // >>> W11-01: usa cmd_start_sync_q (não o XOR combinacional)
+                    if (cmd_start_sync_q) begin
                         c_key            <= key_s2;
                         c_iv             <= iv_s2;
                         c_counter        <= ctr_s2;

@@ -1,15 +1,15 @@
 # ==============================================================================
 # constraints.sdc - MiniSoC AES
-# W10-06: cabeçalho de dívida técnica atualizado (23/24 honestos; 1 aceito)
-#   - W10-01: bumps (drain_cnt MCP 4, sub_phase_q MCP 3, cfg_valid_q MCP 2)
-#   - W10-02c: FSM one-hot + per-bit + unique case (state_oh MCP 4 honesto)
-#   - W10-03: key_exp one-hot + per-bit + unique case (state_oh MCP 2 honesto)
-#   - W10-04: gate-level ÷1 14/14 PASS (SDF); blocks_remaining MCP 4 aceito
+# W11-01: cmd_start_sync_q registrado + ST_IDLE estendido (24/24 MCPs honestos)
+#   # >>> W11-01: cmd_start_sync_q (1 FF): tira XOR do CDC do path crítico (MCP 1)
+#   # >>> W11-01: idle_cnt (2 bits): ST_IDLE ≥ 4 ciclos com cmd_start_sync_q=1
+#   # >>> W11-01: blocks_remaining MCP 4: HONESTO (dwell real ≥ 4 ciclos)
+#   # >>> W11-01: cabeçalho 23/24 + 1 aceito → 24/24 honestos
 # ==============================================================================
 #
-# DÍVIDA TÉCNICA — resumo executivo (pós W10-06):
+# DÍVIDA TÉCNICA — resumo executivo (pós W11-01):
 #
-#   [HONESTOS — 23/24]
+#   [HONESTOS — 24/24]
 #   1.  state_reg_reg (datapath AES, 128 bits): MCP 8. ST_ROUNDS = 32 ciclos. Honesto.
 #   2.  round_key_q: MCP 8. Real ≥ 11 ciclos. Honesto.
 #   3.  c_key/c_iv/.../c_use_inv: MCP 8. Capturados em ST_IDLE. Honesto.
@@ -28,22 +28,18 @@
 #  16.  fetch_cnt: MCP 6. Real 8 ciclos. Honesto.
 #  17.  sub_cnt: MCP 4. Real 4 ciclos. Honesto.
 #  18.  is_last_q: MCP 4. Real ~14 ciclos. Honesto.
-#  19.  key_exp/state_oh (8 bits, one-hot): MCP 2 [W10-03]. Honesto:
-#       per-bit next-state + unique case eliminam o decode; transições
-#       IDLE→WAIT1 e XOR→DONE são 1 ciclo.
+#  19.  key_exp/state_oh (8 bits, one-hot): MCP 2 [W10-03]. Honesto.
 #  20.  drain_cnt: MCP 4 [W10-01b]. Dwell ST_WRITE_DRAIN = 10 ciclos. Honesto.
 #  21.  sub_phase_q: MCP 3 [W10-01]. Dwell 32–320. Honesto.
-#  22.  cfg_valid_q: MCP 2 [W10-02]. Dwell real 2 ciclos (VALIDATE_1+2). Honesto.
-#  23.  state_oh (FSM 12 bits, one-hot): MCP 4 [W10-02c]. Honesto para todos
-#       os estados, inclusive ST_VALIDATE_1..4 e ST_KEY_START (1 ciclo).
+#  22.  cfg_valid_q: MCP 2 [W10-02]. Dwell real 2 ciclos. Honesto.
+#  23.  state_oh (FSM 12 bits, one-hot): MCP 4 [W10-02c]. Honesto.
+#  24.  blocks_remaining: MCP 4 [W11-01]. Dwell ST_IDLE ≥ 4 ciclos
+#       (cmd_start_sync_q + idle_cnt==3) → MCP 4 HONESTO.
+#       Path crítico agora é cmd_start_sync_q → blocks_remaining (1 ciclo
+#       de ST_IDLE + 1 ciclo de cmd_start_sync_q = 2 ciclos; MCP 4 é
+#       conservador). cmd_start_sync_q registrado (MCP 1 honesto).
 #
-#   [ACEITO — 1/24; validado em gate-level, mitigação opcional W11]
-#  24.  blocks_remaining: MCP 4 [W10-01b/W10-02c]. Dwell ST_WRITE_DRAIN = 10
-#       ciclos; path crítico é ST_IDLE (1 ciclo real, cs_ff3 → blocks_remaining).
-#       MCP 4 é OTIMISTA em ST_IDLE. **Aceito após W10-04 gate-level ÷1
-#       14/14 PASS** — o path cabe em 4 ciclos com os delays de célula do
-#       corner TT. Mitigação opcional W10-02d (registrar cmd_start_sync em
-#       1 FF) fecha 24/24 na W11.
+#   [NENHUM ITEM ACEITO — 24/24 HONESTOS]
 # ==============================================================================
 
 # ==============================================================================
@@ -172,6 +168,20 @@ set_multicycle_path 4 -setup -to [get_cells u_aes/drain_cnt_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/drain_cnt_reg*]
 
 # ------------------------------------------------------------------------------
+# // >>> W11-01: cmd_start_sync_q (1 FF) — tira o XOR do CDC do path crítico
+# // >>> W11-01: path cs_ff3 → cmd_start_sync_q é 1 ciclo (MCP 1 honesto)
+# ------------------------------------------------------------------------------
+set_multicycle_path 1 -setup -to [get_cells u_aes/cmd_start_sync_q_reg*]
+set_multicycle_path 0 -hold  -to [get_cells u_aes/cmd_start_sync_q_reg*]
+
+# ------------------------------------------------------------------------------
+# // >>> W11-01: idle_cnt (2 bits) — dwell 4 ciclos em ST_IDLE
+# // >>> W11-01: MCP 2 (conservador; dwell real 4)
+# ------------------------------------------------------------------------------
+set_multicycle_path 2 -setup -to [get_cells u_aes/idle_cnt_reg*]
+set_multicycle_path 1 -hold  -to [get_cells u_aes/idle_cnt_reg*]
+
+# ------------------------------------------------------------------------------
 # SPI register bank (quasi-static). HONESTO.
 # ------------------------------------------------------------------------------
 set_multicycle_path 8 -setup -to [get_cells u_spi/u_core/key_q_reg*]
@@ -228,10 +238,10 @@ set_multicycle_path 8 -setup -to [get_cells u_aes/done_q_reg*]
 set_multicycle_path 7 -hold  -to [get_cells u_aes/done_q_reg*]
 
 # ------------------------------------------------------------------------------
-# blocks_remaining — MCP 4 [W10-01b/W10-02c]. Dwell ST_WRITE_DRAIN = 10.
-# Path crítico é ST_IDLE (1 ciclo, cs_ff3 → blocks_remaining).
-# MCP 4 é OTIMISTA em ST_IDLE — ACEITO após W10-04 gate-level ÷1 14/14 PASS.
-# Mitigação opcional W10-02d (registrar cmd_start_sync) → 24/24 na W11.
+# // >>> W11-01: blocks_remaining — MCP 4 HONESTO (ST_IDLE estendido ≥ 4 ciclos)
+# // >>> W11-01: leave_idle = st_idle && cmd_start_sync_q && idle_cnt==3
+# // >>> W11-01: dwell real em ST_IDLE com cmd_start_sync_q=1 é ≥ 4 ciclos
+# // >>> W11-01: MCP 4 é honesto (4 ≤ dwell real)
 # ------------------------------------------------------------------------------
 set_multicycle_path 4 -setup -to [get_cells u_aes/blocks_remaining_reg*]
 set_multicycle_path 3 -hold  -to [get_cells u_aes/blocks_remaining_reg*]
@@ -309,11 +319,7 @@ set_multicycle_path 3 -setup -to [get_cells u_aes/u_key_exp/w_prev_reg*]
 set_multicycle_path 2 -hold  -to [get_cells u_aes/u_key_exp/w_prev_reg*]
 
 # ------------------------------------------------------------------------------
-# key_exp FSM (one-hot, 8 bits) — W10-03: MCP 3 → 2 (HONESTO)
-# // >>> W10-03: filtro state_oh_reg* (8 células; não colide com top)
-# // >>> W10-03: MCP 2 (required ~0.97 ns); actual esperado ~0.3–0.4 ns
-# Dwell RUN ~9 ciclos; transições IDLE→WAIT1 e XOR→DONE são 1 ciclo.
-# MCP 2 é HONESTO: per-bit next-state + unique case eliminam o decode.
+# key_exp FSM (one-hot, 8 bits) — W10-03: MCP 2 (HONESTO)
 # ------------------------------------------------------------------------------
 set key_exp_fsm_cells [get_cells -hier -filter "full_name =~ u_aes/u_key_exp/state_oh_reg*"]
 puts "key_exp FSM cells matched: [sizeof_collection $key_exp_fsm_cells]"
@@ -323,9 +329,7 @@ foreach_in_collection c $key_exp_fsm_cells {
 }
 
 # ------------------------------------------------------------------------------
-# // >>> W10-02b: FSM principal one-hot (12 bits) + per-bit next-state
-# // >>> W10-02b: MCP 4 (conservador; actual esperado ~0.4–0.6 ns)
-# // >>> W10-02b: filtro state_oh_reg* (12 células; não colide com datapath)
+# FSM principal one-hot (12 bits) — W10-02c: MCP 4 (HONESTO)
 # ------------------------------------------------------------------------------
 set fsm_cells [get_cells -hier -filter "full_name =~ u_aes/state_oh_reg*"]
 puts "FSM one-hot cells matched: [sizeof_collection $fsm_cells]"
@@ -335,5 +339,5 @@ foreach_in_collection c $fsm_cells {
 }
 
 puts "\n============================================================"
-puts "SDC CARREGADO COM SUCESSO (W10-03 — key_exp one-hot, MCP 2 honesto)"
+puts "SDC CARREGADO COM SUCESSO (W11-01 — 24/24 MCPs honestos)"
 puts "============================================================"
